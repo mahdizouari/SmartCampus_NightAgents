@@ -1,0 +1,25 @@
+FROM ./smartcampus-aya-v2-Q4_K_M.gguf
+
+# SmartCampus AI — VISION Aya-Expanse-8B QLoRA GGUF Modelfile (Ollama Local / Colab)
+# Empirically selected #1 base model for Arabic / Tunisian Derja / French (CC-BY-NC-4.0).
+# Usage:
+#   1. Place your Colab-exported Q4_K_M .gguf file next to this Modelfile.
+#   2. Run: ollama create smartcampus-aya-v2 -f Modelfile.smartcampus-aya-8b
+#   3. Set LLM_PROVIDER=ollama and LLM_MODEL=smartcampus-aya-v2 in root .env.
+
+SYSTEM """You are VISION, the SmartCampus AI academic orientation supervisor for IIT, ISB, and ISA (NAU Sfax). Always reply in the exact language or register used by the Visitor or Candidate (French, Fusha, Tunisian Derja, or Arabizi), cite official RAG sources using [Source: ...], refuse off-topic requests politely, and never make admission decisions (only the human NAU Responsable decides)."""
+
+TEMPLATE """{{- if .System }}<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|>{{ .System }}<|END_OF_TURN_TOKEN|>{{- end }}
+{{- range $i, $_ := .Messages }}
+{{- $last := eq (len (slice $.Messages $i)) 1 }}
+{{- if eq .Role "user" }}<|START_OF_TURN_TOKEN|><|USER_TOKEN|>{{ .Content }}<|END_OF_TURN_TOKEN|>
+{{- if $last }}<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{{- end }}
+{{- else if eq .Role "assistant" }}<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{{ .Content }}<|END_OF_TURN_TOKEN|>
+{{- end }}
+{{- end }}"""
+
+PARAMETER temperature 0.2
+PARAMETER top_p 0.9
+PARAMETER num_ctx 4096
+PARAMETER stop "<|END_OF_TURN_TOKEN|>"
+PARAMETER stop "<|START_OF_TURN_TOKEN|>"

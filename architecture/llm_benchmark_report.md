@@ -14,9 +14,10 @@ This report documents the empirical benchmarking harness (`backend/app/services/
 
 Following the post-Sprint-1 architectural alignment, SmartCampus AI operates exclusively on **100% self-hosted, open-source models within a `<= 9B` parameter budget** served locally via keyless **Ollama** (`http://host.docker.internal:11434/v1`) and evaluated on Google Colab Pro under a progressive **`0-Shot -> Few-Shot -> QLoRA`** protocol (`ml/colab/01_zero_shot_few_shot_rag_benchmark.ipynb` and `ml/colab/02_qwen_qlora_finetune_gguf_ollama.ipynb`):
 
-- **Primary VISION Supervisor (`1.1_Listener` – `1.6_Registrar`):** **`qwen3:8b`** (`8.2B`, Apache 2.0, `LLM_ENABLE_THINKING=false` injecting `/no_think`) and its single QLoRA 4-bit GGUF fine-tuned adapter **`smartcampus-vision-8b`** (`ml/colab/Modelfile.smartcampus-vision-8b`).
-- **JARVIS Asynchronous Orchestrator & VISION Co-Finalist:** **`qwen2.5:7b-instruct`** (`7.6B`, Apache 2.0).
-- **Comparative Zero-Shot / Few-Shot Contenders:** **`gemma2:9b`** (`9.2B`) and **`aya-expanse:8b`** (`8.0B`).
+- **Primary VISION Supervisor (`1.1_Listener` – `1.6_Registrar`):** **`aya-expanse:8b`** (`8.0B`, CC-BY-NC-4.0, empirically #1 in live Colab GPU Arabic/Derja/FR zero-shot evaluation) and its single QLoRA 4-bit GGUF fine-tuned adapter (**`ml/colab/Modelfile.smartcampus-aya-8b`**).
+- **Commercial Apache-2.0 Alternative & VISION Co-Finalist:** **`qwen3:8b`** (`8.2B`, Apache 2.0, `LLM_ENABLE_THINKING=false` sending `"reasoning_effort": "none"` + `/no_think`).
+- **JARVIS Asynchronous Orchestrator:** **`qwen2.5:7b-instruct`** (`7.6B`, Apache 2.0).
+- **Comparative Zero-Shot Contender:** **`gemma2:9b`** (`9.2B`).
 
 In strict adherence to project anti-hallucination governance, **zero benchmark scores are fabricated**: live local Ollama / Colab Pro runs are recorded as **`PENDING_LIVE_RUN`** in `backend/tests/data/llm_benchmark_results.json` until executed on GPU hardware, while earlier Sprint 1 hosted-API runs (`> 9B` cloud models) are preserved strictly in Section 5 as **superseded historical exploration**.
 

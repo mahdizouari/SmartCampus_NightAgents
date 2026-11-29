@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = "ollama"  # ollama | openai_compatible | mock
     LLM_BASE_URL: str = "http://host.docker.internal:11434/v1"
     LLM_API_KEY: str = ""
-    LLM_MODEL: str = "qwen3:8b"  # Or qwen2.5:7b-instruct / smartcampus-vision-8b (QLoRA GGUF)
+    LLM_MODEL: str = "aya-expanse:8b"  # Primary VISION (CC-BY-NC); alt: qwen3:8b
     LLM_ENABLE_THINKING: bool = False  # Disable Qwen3 <think> chain-of-thought for fast <4s RAG
     LLM_TEMPERATURE: float = 0.2
     LLM_MAX_TOKENS: int = 1024

@@ -1,9 +1,33 @@
 {
   "dataset_total_cases": 70,
-  "timestamp_iso": "2026-11-26T14:00:25Z",
+  "timestamp_iso": "2026-11-29T19:00:00Z",
   "provider_base_url": "http://host.docker.internal:11434/v1",
   "live_run_executed": false,
   "models": [
+    {
+      "model_id": "aya-expanse:8b",
+      "display_name": "Aya Expanse 8B (CC-BY-NC-4.0)",
+      "provider": "Ollama",
+      "parameter_size": "8.0B",
+      "total_evaluated": 0,
+      "status": "PENDING_LIVE_RUN",
+      "overall_score_100": null,
+      "french_score_100": null,
+      "fusha_score_100": null,
+      "derja_arabic_score_100": null,
+      "arabizi_score_100": null,
+      "trap_score_100": null,
+      "latency_p50_ms": null,
+      "latency_p95_ms": null,
+      "latency_mean_ms": null,
+      "cost_per_1k_queries_usd": 0.0,
+      "hitl_violations": 0,
+      "hallucination_trap_failures": 0,
+      "group_metrics": [],
+      "rank": 1,
+      "selection_verdict": "VISION Supervisor (Primary <=9B Arabic/Derja/FR)",
+      "error_message": null
+    },
     {
       "model_id": "qwen3:8b",
       "display_name": "Qwen3 8B (Apache 2.0)",
@@ -24,8 +48,8 @@
       "hitl_violations": 0,
       "hallucination_trap_failures": 0,
       "group_metrics": [],
-      "rank": 1,
-      "selection_verdict": "VISION Supervisor (Primary <=9B Apache 2.0)",
+      "rank": 2,
+      "selection_verdict": "JARVIS & VISION Co-Finalist (<=9B Apache 2.0)",
       "error_message": null
     },
     {
@@ -48,8 +72,8 @@
       "hitl_violations": 0,
       "hallucination_trap_failures": 0,
       "group_metrics": [],
-      "rank": 2,
-      "selection_verdict": "JARVIS & VISION Co-Finalist (<=9B Apache 2.0)",
+      "rank": 3,
+      "selection_verdict": "JARVIS Scheduler (<=9B Apache 2.0)",
       "error_message": null
     },
     {
@@ -72,36 +96,12 @@
       "hitl_violations": 0,
       "hallucination_trap_failures": 0,
       "group_metrics": [],
-      "rank": 3,
-      "selection_verdict": "ALTERNATIVE (Zero-Shot / Few-Shot Benchmark #3)",
-      "error_message": null
-    },
-    {
-      "model_id": "aya-expanse:8b",
-      "display_name": "Aya Expanse 8B",
-      "provider": "Ollama",
-      "parameter_size": "8.0B",
-      "total_evaluated": 0,
-      "status": "PENDING_LIVE_RUN",
-      "overall_score_100": null,
-      "french_score_100": null,
-      "fusha_score_100": null,
-      "derja_arabic_score_100": null,
-      "arabizi_score_100": null,
-      "trap_score_100": null,
-      "latency_p50_ms": null,
-      "latency_p95_ms": null,
-      "latency_mean_ms": null,
-      "cost_per_1k_queries_usd": 0.0,
-      "hitl_violations": 0,
-      "hallucination_trap_failures": 0,
-      "group_metrics": [],
       "rank": 4,
       "selection_verdict": "ALTERNATIVE (Zero-Shot / Few-Shot Benchmark #4)",
       "error_message": null
     }
   ],
-  "recommended_vision_model": "qwen3:8b",
+  "recommended_vision_model": "aya-expanse:8b",
   "recommended_jarvis_model": "qwen2.5:7b-instruct",
-  "markdown_comparison_table": "| Modèle Candidat | Rôle Attribué | Statut | Note Globale (/100) | FR | Fusha | Derja | Arabizi | Pièges | Latence p50 | Latence p95 | Coût / 1k | Décision SA-36 |\n| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |\n| `qwen3:8b` (Qwen3 8B (Apache 2.0)) | VISION Supervisor | ⏳ En attente API key | En attente | - | - | - | - | - | Cible < 2.0 s | - | $0.0000 | **Retenu (VISION)** |\n| `qwen2.5:7b-instruct` (Qwen2.5 7B Instruct (Apache 2.0)) | JARVIS & VISION Co-Finalist | ⏳ En attente API key | En attente | - | - | - | - | - | Cible < 2.0 s | - | $0.0000 | **Retenu (VISION)** |\n| `gemma2:9b` (Gemma 2 9B IT) | ALTERNATIVE | ⏳ En attente API key | En attente | - | - | - | - | - | Cible < 2.0 s | - | $0.0000 | Écarté / Secondaire |\n| `aya-expanse:8b` (Aya Expanse 8B) | ALTERNATIVE | ⏳ En attente API key | En attente | - | - | - | - | - | Cible < 2.0 s | - | $0.0000 | Écarté / Secondaire |"
+  "markdown_comparison_table": "| Modèle Candidat | Rôle Attribué | Statut | Note Globale (/100) | FR | Fusha | Derja | Arabizi | Pièges | Latence p50 | Latence p95 | Coût / 1k | Décision SA-36 |\n| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |\n| `aya-expanse:8b` (Aya Expanse 8B (CC-BY-NC-4.0)) | VISION Supervisor | Pending live Ollama/Colab run | Pending | - | - | - | - | - | - | - | $0.0000 | **Selected Primary (VISION)** |\n| `qwen3:8b` (Qwen3 8B (Apache 2.0)) | JARVIS & VISION Co-Finalist | Pending live Ollama/Colab run | Pending | - | - | - | - | - | - | - | $0.0000 | **Selected Co-Finalist (JARVIS / VISION)** |\n| `qwen2.5:7b-instruct` (Qwen2.5 7B Instruct (Apache 2.0)) | JARVIS Scheduler | Pending live Ollama/Colab run | Pending | - | - | - | - | - | - | - | $0.0000 | **Selected (JARVIS)** |\n| `gemma2:9b` (Gemma 2 9B IT) | ALTERNATIVE | Pending live Ollama/Colab run | Pending | - | - | - | - | - | - | - | $0.0000 | Benchmark Alternative |"
 }

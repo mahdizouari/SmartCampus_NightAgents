@@ -29,6 +29,9 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
 }) => {
   const isVision = message.sender === 'vision';
   const summary = message.transcriptSummary;
+  const arabicChars = (message.content.match(/[\u0600-\u06FF]/g) || []).length;
+  const latinChars = (message.content.match(/[A-Za-z]/g) || []).length;
+  const isRtlContent = arabicChars > 0 && arabicChars >= latinChars * 0.5;
 
   return (
     <div className={`flex gap-3 max-w-4xl ${isVision ? '' : 'flex-row-reverse self-end'}`}>
@@ -83,7 +86,12 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
               <span>Note vocale transcrite (Whisper STT)</span>
             </div>
           )}
-          <p className="whitespace-pre-wrap">{message.content}</p>
+          <p
+            dir={isRtlContent ? 'rtl' : 'ltr'}
+            className={`whitespace-pre-wrap ${isRtlContent ? 'text-right' : 'text-left'}`}
+          >
+            {message.content}
+          </p>
 
           {/* VLM Transcript Extraction Summary Card (VISION 1.4_Reader) */}
           {summary && (
@@ -203,7 +211,9 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                   <span className="font-medium text-slate-800">{cite.documentTitle}</span>
                   {cite.section && <span className="text-slate-500"> — {cite.section}</span>}
                   {cite.snippet && (
-                    <p className="text-[11px] text-slate-500 italic mt-0.5">« {cite.snippet} »</p>
+                    <p dir="auto" className="text-[11px] text-slate-500 italic mt-0.5">
+                      « {cite.snippet} »
+                    </p>
                   )}
                 </div>
               ))}
