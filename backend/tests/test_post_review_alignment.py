@@ -682,13 +682,13 @@ def test_chat_message_exposes_actor_stage_and_candidate_status(
 
 
 @pytest.mark.asyncio
-async def test_no_think_injected_for_smartcampus_vision_8b_qlora(
+async def test_no_think_scoped_to_qwen3_and_skipped_for_aya_expanse(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(settings, "LLM_PROVIDER", "ollama")
     monkeypatch.setattr(settings, "LLM_BASE_URL", "http://localhost:11434/v1")
     monkeypatch.setattr(settings, "LLM_API_KEY", "")
-    monkeypatch.setattr(settings, "LLM_MODEL", "smartcampus-vision-8b")
+    monkeypatch.setattr(settings, "LLM_MODEL", "qwen3:8b")
     monkeypatch.setattr(settings, "LLM_ENABLE_THINKING", False)
 
     captured_payloads: list[dict[str, Any]] = []
@@ -697,9 +697,12 @@ async def test_no_think_injected_for_smartcampus_vision_8b_qlora(
         status_code = 200
         text = "ok"
 
+        def __init__(self, model_name: str = "qwen3:8b") -> None:
+            self._model_name = model_name
+
         def json(self) -> dict[str, Any]:
             return {
-                "model": "smartcampus-vision-8b",
+                "model": self._model_name,
                 "choices": [
                     {"message": {"content": "<think>internal</think>Réponse concise IIT."}}
                 ],
@@ -707,7 +710,7 @@ async def test_no_think_injected_for_smartcampus_vision_8b_qlora(
 
     async def _fake_post(self, url, headers=None, json=None):
         captured_payloads.append(json)
-        return _FakeResponse()
+        return _FakeResponse(model_name=json["model"])
 
     with patch.object(httpx.AsyncClient, "post", new=_fake_post):
         reply, model_used = await llm_service._call_openai_compatible_api(
@@ -717,16 +720,30 @@ async def test_no_think_injected_for_smartcampus_vision_8b_qlora(
             ]
         )
 
-    assert model_used == "smartcampus-vision-8b"
+    assert model_used == "qwen3:8b"
     assert reply == "Réponse concise IIT."
     assert len(captured_payloads) == 1
     assert captured_payloads[0]["messages"][0]["content"].endswith("/no_think")
+    assert captured_payloads[0]["reasoning_effort"] == "none"
 
-    # Also verify llm_benchmark_service injects /no_think for smartcampus-vision-8b
+    # Aya-Expanse / fine-tuned smartcampus-aya models must NOT receive Qwen3 thinking flags
+    monkeypatch.setattr(settings, "LLM_MODEL", "smartcampus-aya-v2")
+    with patch.object(httpx.AsyncClient, "post", new=_fake_post):
+        _, aya_model = await llm_service._call_openai_compatible_api(
+            [
+                {"role": "system", "content": "Tu es VISION."},
+                {"role": "user", "content": "3aslema!"},
+            ]
+        )
+    assert aya_model == "smartcampus-aya-v2"
+    assert "/no_think" not in captured_payloads[1]["messages"][0]["content"]
+    assert "reasoning_effort" not in captured_payloads[1]
+
+    # Benchmark service injects /no_think + reasoning_effort strictly for qwen3
     bench_client = MagicMock(spec=httpx.AsyncClient)
-    bench_client.post = AsyncMock(return_value=_FakeResponse())
+    bench_client.post = AsyncMock(return_value=_FakeResponse("qwen3:8b"))
     bench_reply, bench_model, _ = await llm_benchmark_service.call_candidate_llm_api(
-        "smartcampus-vision-8b",
+        "qwen3:8b",
         [
             {"role": "system", "content": "Tu es VISION."},
             {"role": "user", "content": "Filières IIT ?"},
@@ -734,18 +751,19 @@ async def test_no_think_injected_for_smartcampus_vision_8b_qlora(
         client=bench_client,
     )
     assert bench_reply == "Réponse concise IIT."
-    assert bench_model == "smartcampus-vision-8b"
+    assert bench_model == "qwen3:8b"
     sent_json = bench_client.post.await_args.kwargs["json"]
     assert sent_json["messages"][0]["content"].endswith("/no_think")
+    assert sent_json["reasoning_effort"] == "none"
 
-    modelfile = (
+    aya_modelfile = (
         Path(__file__).resolve().parents[2]
         / "ml"
         / "colab"
-        / "Modelfile.smartcampus-vision-8b"
+        / "Modelfile.smartcampus-aya-8b"
     )
-    if modelfile.exists():
-        assert "/no_think" in modelfile.read_text(encoding="utf-8")
+    if aya_modelfile.exists():
+        assert "<|START_OF_TURN_TOKEN|>" in aya_modelfile.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -1132,13 +1150,15 @@ def test_llm_benchmark_markdown_verdict_labels_and_zero_emojis():
         for line in table.splitlines()[2:]
         if line.startswith("|")
     }
+    aya_row = next(v for k, v in rows.items() if "`aya-expanse:8b`" in k)
     qwen3_row = next(v for k, v in rows.items() if "`qwen3:8b`" in k)
     qwen25_row = next(v for k, v in rows.items() if "`qwen2.5:7b-instruct`" in k)
     gemma_row = next(v for k, v in rows.items() if "`gemma2:9b`" in k)
 
-    assert "| Measured |" in qwen3_row
-    assert "**Selected Primary (VISION)**" in qwen3_row
-    assert "| Pending live Ollama/Colab run |" in qwen25_row
-    assert "**Selected Co-Finalist (JARVIS / VISION)**" in qwen25_row
-    assert "**Selected Primary (VISION)**" not in qwen25_row
+    assert "| Measured |" in aya_row
+    assert "**Selected Primary (VISION)**" in aya_row
+    assert "| Pending live Ollama/Colab run |" in qwen3_row
+    assert "**Selected Co-Finalist (JARVIS / VISION)**" in qwen3_row
+    assert "**Selected Primary (VISION)**" not in qwen3_row
+    assert "**Selected (JARVIS)**" in qwen25_row
     assert "Benchmark Alternative" in gemma_row

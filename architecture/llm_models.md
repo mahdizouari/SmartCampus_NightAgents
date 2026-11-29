@@ -13,7 +13,7 @@ This document defines the local-first, open-source (`<= 9B` parameter) AI model 
 
 | Component | Agent / Scope | Primary Local Model | Co-Finalist / Fallback | Runtime Provider (`Base URL`) | Why This Model |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **VISION** | Visitor / Candidate Orientation & Pre-Registration (`1.1_Listener` – `1.6_Registrar`) | `qwen3:8b` (8.2B, Apache 2.0) or fine-tuned `smartcampus-vision-8b` (QLoRA Q4_K_M GGUF) | `qwen2.5:7b-instruct` (7.6B, Apache 2.0); `mock` offline CI fallback | Local Ollama (`http://host.docker.internal:11434/v1`, keyless) | Strong multilingual coverage (French, Fusha, Tunisian Derja, Arabizi) within `<= 9B`; setting `LLM_ENABLE_THINKING=false` automatically injects `/no_think` for both `qwen3*` and `smartcampus-vision*` to meet the interactive `< 4 s` RAG target latency. |
+| **VISION** | Visitor / Candidate Orientation & Pre-Registration (`1.1_Listener` – `1.6_Registrar`) | `aya-expanse:8b` (8.0B, CC-BY-NC-4.0) or fine-tuned `smartcampus-aya-v2` (QLoRA Q4_K_M GGUF) | `qwen3:8b` (8.2B, Apache 2.0 commercial alternative, `reasoning_effort="none"`); `mock` offline CI fallback | Local Ollama (`http://host.docker.internal:11434/v1`, keyless) | Ranked #1 empirically in live Colab GPU tests across Arabic, Tunisian Derja, Arabizi, and French comprehension with zero thinking-mode overhead; fine-tunable via 4-bit QLoRA (`ml/colab/Modelfile.smartcampus-aya-8b`). |
 | **JARVIS** | Asynchronous Scheduling & Follow-Up (`2.1_Scheduler`, `2.2_Messenger`, `2.3_Fixer`) | `qwen2.5:7b-instruct` (7.6B, Apache 2.0) | `qwen3:8b` (`/no_think`) | Local Ollama (`http://host.docker.internal:11434/v1`, keyless) | Fast, structured JSON & template-bounded multilingual drafting for reminders and reply classification (`confirm \| cancel \| reschedule \| escalate`). Deterministic slot locks and timers remain strictly in PostgreSQL + Celery. |
 | **VLM** | Official Grade Transcript OCR & JSON Extraction (`1.4_Reader`) | `qwen2.5vl:7b` (7B, Apache 2.0) | `qwen3-vl:8b`; deterministic local PDF parser fallback (`pypdf` + arithmetic check) | Local Ollama (`VLM_PROVIDER=ollama`, keyless) | Open-weight vision-language extraction returning strict JSON (`bac_section`, `general_average`, `subjects`, per-field confidence `< 0.85` flagging) with zero cloud API key requirement. |
 | **RAG Embeddings** | Official Corpus Vector Indexing (`1.2_Librarian`) | `bge-m3` (`BAAI/bge-m3`, `1024d`, MIT) | Deterministic mock embeddings in offline CI | Local Ollama (`EMBEDDING_PROVIDER=ollama`, keyless) | Multilingual dense embeddings (`1024d`) aligned with `knowledge.chunks.embedding vector(1024)` + HNSW cosine index (`m=16, ef_construction=64`), paired with PostgreSQL `TSVECTOR` full-text search (RRF). |
@@ -24,11 +24,11 @@ This document defines the local-first, open-source (`<= 9B` parameter) AI model 
 
 ## 2. Latency Optimization & QLoRA Fine-Tuning Workflow
 
-### 2.1 Qwen3 `/no_think` Fast-Path Optimization
-- Qwen3-8B generates hidden `<think>...</think>` reasoning blocks by default, which can push interactive RAG turns above the `< 4 s` p95 target on local GPUs.
+### 2.1 Qwen3 Thinking Control (`reasoning_effort="none"` + `/no_think`)
+- Qwen3-8B generates hidden `<think>...</think>` reasoning blocks by default, which can cause 60s timeouts on Ollama `>= 0.40` if only `/no_think` is appended to the system prompt.
 - `backend/app/core/config.py` defaults to `LLM_ENABLE_THINKING=False`.
-- Both `backend/app/services/llm_service.py` and `backend/app/services/llm_benchmark_service.py` automatically append `/no_think` to the system message whenever `LLM_PROVIDER=ollama`, `LLM_ENABLE_THINKING=false`, and the active model name matches `qwen3` or `smartcampus-vision`, while stripping any residual `<think>` tags before returning the answer.
-- `ml/colab/Modelfile.smartcampus-vision-8b` embeds `/no_think` in its default `SYSTEM` directive for direct Ollama CLI smoke testing.
+- Both `backend/app/services/llm_service.py` and `backend/app/services/llm_benchmark_service.py` automatically send `"reasoning_effort": "none"` and `/no_think` **strictly for `qwen3` models** (never injected into `aya-expanse` or `smartcampus-aya*` Cohere models), while stripping any residual `<think>` tags.
+- `ml/colab/Modelfile.smartcampus-aya-8b` provides the Cohere `<|START_OF_TURN_TOKEN|>` template for `aya-expanse-8b` QLoRA GGUFs, while `ml/colab/Modelfile.smartcampus-vision-8b` remains available for the Apache-2.0 `Qwen3-8B` commercial fallback.
 
 ### 2.2 Progressive Evaluation & Single-Adapter QLoRA (`ml/colab/`)
 Per the project scope guard (*fine-tune at most one model*), fine-tuning is restricted to the single VISION conversational adapter trained on Google Colab Pro and exported as Q4_K_M GGUF:

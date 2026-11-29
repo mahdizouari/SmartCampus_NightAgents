@@ -64,7 +64,13 @@ VISION_SYSTEM_PROMPT = (
     "must come exclusively from the provided official RAG catalog excerpts or structured DB "
     "records maintained by the Responsable. When no formal official source is in the context, "
     "explicitly remind the Visitor or Candidate that the information must be confirmed by "
-    "the NAU Responsable or administrative secretariat."
+    "the NAU Responsable or administrative secretariat.\n"
+    "8. Strict Domain Scope (Off-Topic Refusal): You ONLY assist with academic orientation, "
+    "programs, eligibility, grade transcripts, interviews, and pre-registration for IIT, ISB, "
+    "and ISA (NAU Sfax). If the user asks an off-topic question (e.g., food/recipes, weather, "
+    "sports, entertainment, general life advice, unrelated coding/homework), politely decline "
+    "in 1-2 sentences in the Visitor's or Candidate's language and redirect to NAU orientation — "
+    "NEVER answer or give suggestions for the off-topic request."
 )
 
 FRENCH_REFORMULATION_FALLBACK_ARABIZI = (
@@ -923,22 +929,29 @@ async def _call_openai_compatible_api(
 
     outgoing_messages = [dict(m) for m in messages]
     model_lower = settings.LLM_MODEL.lower()
-    if (
+    disable_qwen3_thinking = (
         not settings.LLM_ENABLE_THINKING
         and settings.LLM_PROVIDER.lower().strip() == "ollama"
-        and any(tag in model_lower for tag in ("qwen3", "smartcampus-vision"))
+        and "qwen3" in model_lower
+    )
+    if (
+        disable_qwen3_thinking
         and outgoing_messages
         and outgoing_messages[0].get("role") == "system"
         and "/no_think" not in outgoing_messages[0].get("content", "")
     ):
         outgoing_messages[0]["content"] = f"{outgoing_messages[0]['content']}\n/no_think"
 
-    request_body = {
+    request_body: dict[str, Any] = {
         "model": settings.LLM_MODEL,
         "messages": outgoing_messages,
         "temperature": settings.LLM_TEMPERATURE if temperature is None else temperature,
         "max_tokens": settings.LLM_MAX_TOKENS if max_tokens is None else max_tokens,
     }
+    if disable_qwen3_thinking:
+        # Ollama >= 0.40 ignores /no_think in system prompt on /v1/chat/completions
+        # unless reasoning_effort="none" is passed explicitly (strictly for Qwen3 models).
+        request_body["reasoning_effort"] = "none"
 
     try:
         async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:

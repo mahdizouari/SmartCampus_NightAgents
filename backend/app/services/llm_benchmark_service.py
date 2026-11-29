@@ -65,6 +65,22 @@ class CandidateModelProfile:
 
 CANDIDATE_MODELS: list[CandidateModelProfile] = [
     CandidateModelProfile(
+        model_id="aya-expanse:8b",
+        display_name="Aya Expanse 8B (CC-BY-NC-4.0)",
+        provider="Ollama",
+        parameter_size="8.0B",
+        context_window=8192,
+        input_cost_per_m=0.0,
+        output_cost_per_m=0.0,
+        target_latency_p50_s=2.5,
+        recommended_role="VISION Supervisor (Primary <=9B Arabic/Derja/FR)",
+        description=(
+            "Empirically selected primary open-weight <=9B LLM (CohereLabs/aya-expanse-8b, "
+            "CC-BY-NC-4.0) for local Ollama & Colab Pro QLoRA. Ranked #1 in live Arabic/Derja/FR "
+            "comprehension with zero thinking-mode latency overhead."
+        ),
+    ),
+    CandidateModelProfile(
         model_id="qwen3:8b",
         display_name="Qwen3 8B (Apache 2.0)",
         provider="Ollama",
@@ -73,10 +89,10 @@ CANDIDATE_MODELS: list[CandidateModelProfile] = [
         input_cost_per_m=0.0,
         output_cost_per_m=0.0,
         target_latency_p50_s=2.0,
-        recommended_role="VISION Supervisor (Primary <=9B Apache 2.0)",
+        recommended_role="JARVIS & VISION Co-Finalist (<=9B Apache 2.0)",
         description=(
-            "Primary downloadable open-weight <=9B LLM (Qwen/Qwen3-8B, Apache 2.0) for local "
-            "Ollama & Colab Pro QLoRA. 119 languages/dialects, fast /no_think RAG mode."
+            "Fast Apache 2.0 open-weight <=9B alternative (Qwen/Qwen3-8B) for commercial "
+            "portability and French/Fusha speed using reasoning_effort='none'."
         ),
     ),
     CandidateModelProfile(
@@ -88,10 +104,10 @@ CANDIDATE_MODELS: list[CandidateModelProfile] = [
         input_cost_per_m=0.0,
         output_cost_per_m=0.0,
         target_latency_p50_s=1.8,
-        recommended_role="JARVIS & VISION Co-Finalist (<=9B Apache 2.0)",
+        recommended_role="JARVIS Scheduler (<=9B Apache 2.0)",
         description=(
-            "Co-finalist downloadable 7.6B open-weight instruct model (Qwen/Qwen2.5-7B-Instruct, "
-            "Apache 2.0, 128K context) with strong JSON/RAG faithfulness and fast 4-bit QLoRA."
+            "Downloadable 7.6B open-weight instruct model (Qwen/Qwen2.5-7B-Instruct, "
+            "Apache 2.0, 128K context) suited for structured JSON scheduling."
         ),
     ),
     CandidateModelProfile(
@@ -103,25 +119,10 @@ CANDIDATE_MODELS: list[CandidateModelProfile] = [
         input_cost_per_m=0.0,
         output_cost_per_m=0.0,
         target_latency_p50_s=2.2,
-        recommended_role="ALTERNATIVE (Zero-Shot / Few-Shot Benchmark #3)",
+        recommended_role="ALTERNATIVE (Zero-Shot / Few-Shot Benchmark #4)",
         description=(
             "Downloadable 9B open-weight benchmark finalist (google/gemma-2-9b-it) evaluated "
             "head-to-head on French reasoning vs Tunisian Derja/Arabizi."
-        ),
-    ),
-    CandidateModelProfile(
-        model_id="aya-expanse:8b",
-        display_name="Aya Expanse 8B",
-        provider="Ollama",
-        parameter_size="8.0B",
-        context_window=8192,
-        input_cost_per_m=0.0,
-        output_cost_per_m=0.0,
-        target_latency_p50_s=2.0,
-        recommended_role="ALTERNATIVE (Zero-Shot / Few-Shot Benchmark #4)",
-        description=(
-            "Multilingual 8B open-weight reference model (CohereForAI/aya-expanse-8b, CC-BY-NC) "
-            "evaluated as Arabic/French linguistic benchmark."
         ),
     ),
 ]
@@ -399,22 +400,27 @@ async def call_candidate_llm_api(
 
     outgoing_messages = [dict(m) for m in messages]
     model_lower = model_id.lower()
-    if (
+    disable_qwen3_thinking = (
         not settings.LLM_ENABLE_THINKING
         and is_ollama
-        and any(tag in model_lower for tag in ("qwen3", "smartcampus-vision"))
+        and "qwen3" in model_lower
+    )
+    if (
+        disable_qwen3_thinking
         and outgoing_messages
         and outgoing_messages[0].get("role") == "system"
         and "/no_think" not in outgoing_messages[0].get("content", "")
     ):
         outgoing_messages[0]["content"] = f"{outgoing_messages[0]['content']}\n/no_think"
 
-    body = {
+    body: dict[str, Any] = {
         "model": model_id,
         "messages": outgoing_messages,
         "temperature": settings.LLM_TEMPERATURE,
         "max_tokens": min(settings.LLM_MAX_TOKENS, 512),
     }
+    if disable_qwen3_thinking:
+        body["reasoning_effort"] = "none"
 
     resp: httpx.Response | None = None
     elapsed_ms = 1
@@ -756,7 +762,7 @@ async def run_full_benchmark(
         provider_base_url=base_url or settings.LLM_BASE_URL,
         live_run_executed=live_executed,
         models=ranked_list,
-        recommended_vision_model="qwen3:8b",
+        recommended_vision_model="aya-expanse:8b",
         recommended_jarvis_model="qwen2.5:7b-instruct",
         markdown_comparison_table=table_md,
     )

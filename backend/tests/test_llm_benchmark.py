@@ -131,10 +131,10 @@ async def test_run_full_benchmark_harness():
         report = await run_full_benchmark(limit=5)
         assert report.dataset_total_cases == 70
         assert len(report.models) == len(CANDIDATE_MODELS)
-        assert report.recommended_vision_model == "qwen3:8b"
+        assert report.recommended_vision_model == "aya-expanse:8b"
         assert report.recommended_jarvis_model == "qwen2.5:7b-instruct"
         assert "| Modèle Candidat |" in report.markdown_comparison_table
-        assert "qwen3:8b" in report.markdown_comparison_table
+        assert "aya-expanse:8b" in report.markdown_comparison_table
 
 
 def test_select_stratified_items_covers_all_groups():
@@ -155,5 +155,5 @@ def test_exported_benchmark_results_json():
         with open(DATA_PATH, encoding="utf-8") as f:
             data = json.load(f)
         assert data["dataset_total_cases"] == 70
-        assert data["recommended_vision_model"] == "qwen3:8b"
+        assert data["recommended_vision_model"] == "aya-expanse:8b"
         assert len(data["models"]) == len(CANDIDATE_MODELS)

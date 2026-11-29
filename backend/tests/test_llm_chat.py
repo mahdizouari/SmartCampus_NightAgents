@@ -268,6 +268,57 @@ async def test_qwen3_ollama_appends_no_think_and_strips_output(
 
     assert "Authorization" not in captured["headers"]
     assert captured["json"]["messages"][0]["content"].endswith("/no_think")
+    assert captured["json"]["reasoning_effort"] == "none"
     assert reply == "3aslema! L'IIT propose Prépa et Licence."
     assert model_used == "qwen3:8b"
+
+
+@pytest.mark.asyncio
+async def test_aya_expanse_ollama_does_not_inject_qwen3_no_think(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify Aya-Expanse and fine-tuned smartcampus-aya models skip Qwen3 thinking flags."""
+    from app.services import llm_service as llm_svc
+
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "ollama")
+    monkeypatch.setattr(settings, "LLM_BASE_URL", "http://localhost:11434/v1")
+    monkeypatch.setattr(settings, "LLM_API_KEY", "")
+    monkeypatch.setattr(settings, "LLM_MODEL", "aya-expanse:8b")
+    monkeypatch.setattr(settings, "LLM_ENABLE_THINKING", False)
+
+    captured: dict = {}
+
+    class DummyClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+        async def post(self, url: str, headers: dict, json: dict):
+            captured["json"] = json
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "model": "aya-expanse:8b",
+                "choices": [{"message": {"content": "Ahla bik!"}}],
+            }
+            return resp
+
+    monkeypatch.setattr(httpx, "AsyncClient", DummyClient)
+    reply, model_used = await llm_svc._call_openai_compatible_api(
+        [
+            {"role": "system", "content": llm_svc.VISION_SYSTEM_PROMPT},
+            {"role": "user", "content": "3aslema!"},
+        ]
+    )
+
+    assert "/no_think" not in captured["json"]["messages"][0]["content"]
+    assert "reasoning_effort" not in captured["json"]
+    assert "Strict Domain Scope" in llm_svc.VISION_SYSTEM_PROMPT
+    assert reply == "Ahla bik!"
+    assert model_used == "aya-expanse:8b"
 
