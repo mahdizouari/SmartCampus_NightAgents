@@ -304,7 +304,7 @@ async def test_aya_expanse_ollama_does_not_inject_qwen3_no_think(
             resp.status_code = 200
             resp.json.return_value = {
                 "model": "aya-expanse:8b",
-                "choices": [{"message": {"content": "3aslema bik!"}}],
+                "choices": [{"message": {"content": "Ahla bik!"}}],
             }
             return resp
 
