@@ -23,13 +23,15 @@ from __future__ import annotations
 
 import difflib
 import logging
+import traceback
 import uuid
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,10 +47,12 @@ from app.models.documents_rag import (
 from app.models.users import Account, AuditLog
 from app.schemas.knowledge import (
     ALLOWED_MIME_TYPES,
+    BatchSyncProcessingSummary,
     ChangeDetectionResponse,
     ChangeTypeEnum,
     ContentDiffSummary,
     CrossDocumentHashMatch,
+    DocumentIndexingResult,
     DocumentStatusEnum,
     DocumentSyncJobListResponse,
     DocumentSyncJobResponse,
@@ -67,6 +71,9 @@ from app.schemas.knowledge import (
     VersionActivateResponse,
     VersionUploadResponse,
 )
+from app.services import chunking_service as chunk_svc
+from app.services import document_extractor_service as extract_svc
+from app.services import embedding_service as embed_svc
 from app.services import file_storage_service as storage_svc
 
 logger = logging.getLogger(__name__)
@@ -91,6 +98,10 @@ DEFAULT_CHUNK_OVERLAP = 64
 DEFAULT_MAX_RETRIES = 3
 
 SYNC_LOG_STAGE_CHANGE_DETECTOR = "CHANGE_DETECTOR"
+SYNC_LOG_STAGE_EXTRACTOR = "EXTRACTOR"
+SYNC_LOG_STAGE_CHUNKER = "CHUNKER"
+SYNC_LOG_STAGE_EMBEDDER = "EMBEDDER"
+SYNC_LOG_STAGE_PGVECTOR_WRITER = "PGVECTOR_WRITER"
 
 _ACTOR_TYPE_BY_ROLE: dict[str, str] = {
     "admin": "ADMIN",
@@ -2122,3 +2133,698 @@ async def get_sync_job_logs(
         items=serialized,
         total=len(serialized),
     )
+
+
+# ---------------------------------------------------------------------------
+# 6. Automated End-to-End Ingestion & Indexing Pipeline (SA-57)
+# ---------------------------------------------------------------------------
+
+
+def _duration_ms_since(started_at: datetime, finished_at: datetime) -> int:
+    return max(0, int((finished_at - started_at).total_seconds() * 1000))
+
+
+async def _handle_deactivation_or_purge_job(
+    db: AsyncSession,
+    *,
+    doc: CorpusDocument,
+    version: CorpusDocumentVersion,
+    job: DocumentSyncJob,
+    started_at: datetime,
+    storage_root: Path | None = None,
+) -> DocumentIndexingResult:
+    """Execute a DEACTIVATE or PURGE sync job cleanly and mark it SYNCED."""
+    is_purge = job.action_type == SyncActionTypeEnum.PURGE.value
+    job.status = SyncJobStatusEnum.PROCESSING.value
+    job.pipeline_stage = SyncPipelineStageEnum.INDEXING.value
+    job.started_at = started_at
+    job.error_message = None
+    job.error_traceback = None
+
+    if is_purge:
+        res = await db.execute(
+            delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id)
+        )
+        deactivated_chunks = _safe_rowcount(res)
+        versions = await _fetch_document_versions(db, doc.id)
+        for ver in versions:
+            ver.is_active = False
+            if ver.file_path_storage:
+                storage_svc.delete_document_bytes(ver.file_path_storage, storage_root=storage_root)
+    else:
+        res = await db.execute(
+            update(KnowledgeChunk)
+            .where(
+                KnowledgeChunk.document_id == doc.id,
+                KnowledgeChunk.is_active.is_(True),
+            )
+            .values(is_active=False)
+        )
+        deactivated_chunks = _safe_rowcount(res)
+
+    if doc.status == DocumentStatusEnum.DELETED.value:
+        await db.execute(
+            update(CorpusDocumentVersion)
+            .where(CorpusDocumentVersion.document_id == doc.id)
+            .values(is_active=False)
+        )
+        version.is_active = False
+
+    completed_at = datetime.now(UTC)
+    duration_ms = _duration_ms_since(started_at, completed_at)
+    job.pipeline_stage = SyncPipelineStageEnum.COMPLETED.value
+    job.status = SyncJobStatusEnum.SYNCED.value
+    job.total_chunks = 0
+    job.total_tokens = 0
+    job.completed_at = completed_at
+    job.duration_ms = duration_ms
+    doc.updated_at = completed_at
+
+    append_sync_log(
+        db,
+        job_id=job.id,
+        stage=SYNC_LOG_STAGE_PGVECTOR_WRITER,
+        level=SyncLogLevelEnum.INFO.value,
+        message=(
+            f"Completed {job.action_type} sync job for document '{doc.code}' "
+            f"(affected_chunks={deactivated_chunks})."
+        ),
+        details={
+            "document_id": str(doc.id),
+            "version_id": str(version.id),
+            "action_type": job.action_type,
+            "affected_chunks": deactivated_chunks,
+            "duration_ms": duration_ms,
+        },
+    )
+    record_document_audit(
+        db,
+        actor_type="SYSTEM",
+        actor_id="sa57-indexer",
+        action=f"knowledge.document.{job.action_type.lower()}_synced",
+        entity_id=doc.id,
+        metadata={
+            "document_code": doc.code,
+            "job_id": str(job.id),
+            "affected_chunks": deactivated_chunks,
+        },
+    )
+    await db.commit()
+
+    return DocumentIndexingResult(
+        document_id=doc.id,
+        document_code=doc.code,
+        version_id=version.id,
+        version_number=version.version_number,
+        job_id=job.id,
+        action_type=job.action_type,
+        job_status=job.status,
+        pipeline_stage=job.pipeline_stage,
+        index_status=IndexStatusEnum.NOT_INDEXED.value,
+        skipped=False,
+        total_pages=0,
+        chunks_indexed=0,
+        total_tokens=0,
+        previous_chunks_deactivated=deactivated_chunks,
+        embedding_model=job.embedding_model,
+        indexed_at=completed_at,
+        duration_ms=duration_ms,
+    )
+
+
+async def process_and_index_document(
+    document_id: uuid.UUID,
+    db: AsyncSession,
+    *,
+    job_id: uuid.UUID | None = None,
+    version_id: uuid.UUID | None = None,
+    force_reindex: bool = False,
+    storage_root: Path | None = None,
+    chunk_config: chunk_svc.ChunkingConfig | None = None,
+    embedding_model: str | None = None,
+) -> DocumentIndexingResult:
+    """Run the automated end-to-end RAG ingestion & indexing pipeline for a document (SA-57).
+
+    Chains:
+    1. Load target version & pending/active ``DocumentSyncJob`` (``PENDING -> PROCESSING``).
+    2. Read stored bytes and verify canonical SHA-256 checksum (SA-56); short-circuit idempotently
+       when unchanged & already ``SYNCED`` (unless ``force_reindex=True``).
+    3. Extract clean, page-indexed Unicode text & headings (SA-52).
+    4. Split into contextual, header-prefixed semantic chunks (SA-53).
+    5. Generate 1024d ``bge-m3`` embeddings and upsert atomically into ``knowledge.chunks`` (SA-54),
+       promoting the active version and recording ``SYNCED`` (``INDEXED``), chunk count, tokens,
+       and ``completed_at`` timestamp — or recording ``FAILED`` + error diagnostics on exception.
+    """
+    doc_res = await db.execute(select(CorpusDocument).where(CorpusDocument.id == document_id))
+    doc = doc_res.scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        )
+
+    versions = await _fetch_document_versions(db, doc.id)
+    versions_by_id = {v.id: v for v in versions}
+    all_jobs = await _fetch_jobs_for_versions(db, list(versions_by_id.keys()))
+
+    target_job: DocumentSyncJob | None = None
+    target_version: CorpusDocumentVersion | None = None
+
+    if job_id is not None:
+        target_job = next((j for j in all_jobs if j.id == job_id), None)
+        if target_job is None:
+            j_res = await db.execute(select(DocumentSyncJob).where(DocumentSyncJob.id == job_id))
+            target_job = j_res.scalar_one_or_none()
+        if target_job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sync job '{job_id}' not found for document '{document_id}'.",
+            )
+        target_version = versions_by_id.get(target_job.version_id)
+        if target_version is None:
+            v_res = await db.execute(
+                select(CorpusDocumentVersion).where(
+                    CorpusDocumentVersion.id == target_job.version_id
+                )
+            )
+            target_version = v_res.scalar_one_or_none()
+    else:
+        if version_id is not None:
+            target_version = versions_by_id.get(version_id)
+            if target_version is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Version '{version_id}' not found for document '{document_id}'.",
+                )
+            target_job = next(
+                (
+                    j
+                    for j in all_jobs
+                    if j.version_id == target_version.id
+                    and j.status == SyncJobStatusEnum.PENDING.value
+                ),
+                None,
+            )
+        else:
+            # Prefer the newest PENDING job across versions (e.g. newly staged v2 REINDEX)
+            pending_jobs = [j for j in all_jobs if j.status == SyncJobStatusEnum.PENDING.value]
+            if pending_jobs:
+                pending_jobs.sort(
+                    key=lambda j: (
+                        versions_by_id[j.version_id].version_number
+                        if j.version_id in versions_by_id
+                        else 0,
+                        j.created_at or datetime.min.replace(tzinfo=UTC),
+                    ),
+                    reverse=True,
+                )
+                target_job = pending_jobs[0]
+                target_version = versions_by_id.get(target_job.version_id)
+            elif doc.current_version_id and doc.current_version_id in versions_by_id:
+                target_version = versions_by_id[doc.current_version_id]
+            elif versions:
+                target_version = versions[0]
+
+    if target_version is None:
+        return DocumentIndexingResult(
+            document_id=doc.id,
+            document_code=doc.code,
+            job_status=SyncJobStatusEnum.CANCELLED.value,
+            pipeline_stage=SyncPipelineStageEnum.FAILED.value,
+            index_status=IndexStatusEnum.NOT_INDEXED.value,
+            skipped=True,
+            error_message="Document has no file version to index.",
+        )
+
+    started_at = datetime.now(UTC)
+
+    # Handle DEACTIVATE / PURGE jobs or soft-deleted documents
+    if (
+        target_job is not None
+        and target_job.action_type
+        in (SyncActionTypeEnum.DEACTIVATE.value, SyncActionTypeEnum.PURGE.value)
+    ) or (doc.status == DocumentStatusEnum.DELETED.value and not force_reindex):
+        if target_job is None:
+            target_job, _ = await enqueue_sync_job(
+                db,
+                version_id=target_version.id,
+                action_type=SyncActionTypeEnum.DEACTIVATE.value,
+                pipeline_stage=SyncPipelineStageEnum.INDEXING.value,
+                log_message=f"Queued DEACTIVATE job for deleted document '{doc.code}'.",
+            )
+        return await _handle_deactivation_or_purge_job(
+            db,
+            doc=doc,
+            version=target_version,
+            job=target_job,
+            started_at=started_at,
+            storage_root=storage_root,
+        )
+
+    # Idempotency check (SA-56): if no PENDING job and latest job for this version is already
+    # SYNCED with intact SHA-256, skip redundant re-embedding unless force_reindex=True.
+    if target_job is None and not force_reindex:
+        latest_ver_job = next(
+            (j for j in all_jobs if j.version_id == target_version.id),
+            None,
+        )
+        if (
+            latest_ver_job is not None
+            and latest_ver_job.status == SyncJobStatusEnum.SYNCED.value
+            and latest_ver_job.action_type
+            in (SyncActionTypeEnum.INGEST.value, SyncActionTypeEnum.REINDEX.value)
+            and (latest_ver_job.total_chunks or 0) > 0
+            and doc.current_version_id == target_version.id
+        ):
+            raw_bytes, _ = storage_svc.read_document_bytes(
+                target_version.file_path_storage,
+                storage_root=storage_root,
+            )
+            disk_hash = compute_content_sha256(raw_bytes, target_version.mime_type)
+            if disk_hash == target_version.file_hash_sha256:
+                return DocumentIndexingResult(
+                    document_id=doc.id,
+                    document_code=doc.code,
+                    version_id=target_version.id,
+                    version_number=target_version.version_number,
+                    job_id=latest_ver_job.id,
+                    action_type=latest_ver_job.action_type,
+                    job_status=latest_ver_job.status,
+                    pipeline_stage=latest_ver_job.pipeline_stage,
+                    index_status=IndexStatusEnum.INDEXED.value,
+                    skipped=True,
+                    total_pages=latest_ver_job.total_pages or 0,
+                    chunks_indexed=latest_ver_job.total_chunks or 0,
+                    total_tokens=latest_ver_job.total_tokens or 0,
+                    embedding_model=latest_ver_job.embedding_model,
+                    indexed_at=latest_ver_job.completed_at,
+                    duration_ms=0,
+                )
+
+    # Create a new sync job if none was pending (e.g. explicit force_reindex or direct worker call)
+    if target_job is None:
+        action = (
+            SyncActionTypeEnum.REINDEX.value
+            if force_reindex or target_version.version_number > 1
+            else SyncActionTypeEnum.INGEST.value
+        )
+        target_job, _ = await enqueue_sync_job(
+            db,
+            version_id=target_version.id,
+            action_type=action,
+            pipeline_stage=SyncPipelineStageEnum.PARSING.value,
+            embedding_model=embedding_model or settings.EMBEDDING_MODEL or DEFAULT_EMBEDDING_MODEL,
+            chunk_size=chunk_config.chunk_size if chunk_config else DEFAULT_CHUNK_SIZE,
+            chunk_overlap=chunk_config.chunk_overlap if chunk_config else DEFAULT_CHUNK_OVERLAP,
+            log_message=(
+                f"Enqueued {action} job for '{doc.code}' v{target_version.version_number} "
+                f"(force_reindex={force_reindex})."
+            ),
+        )
+
+    # Transition job: PENDING -> PROCESSING
+    active_log_stage = SYNC_LOG_STAGE_EXTRACTOR
+    target_job.status = SyncJobStatusEnum.PROCESSING.value
+    target_job.pipeline_stage = SyncPipelineStageEnum.PARSING.value
+    target_job.started_at = started_at
+    target_job.error_message = None
+    target_job.error_traceback = None
+    append_sync_log(
+        db,
+        job_id=target_job.id,
+        stage=SYNC_LOG_STAGE_EXTRACTOR,
+        level=SyncLogLevelEnum.INFO.value,
+        message=(
+            f"Started {target_job.action_type} pipeline for document '{doc.code}' "
+            f"v{target_version.version_number}."
+        ),
+        details={
+            "document_id": str(doc.id),
+            "version_id": str(target_version.id),
+            "file_name": target_version.file_name,
+            "mime_type": target_version.mime_type,
+        },
+    )
+    # Commit PROCESSING transition immediately so live observers see it and
+    # a subsequent rollback on failure preserves the job row for FAILED logging.
+    await db.commit()
+
+    try:
+        # 1. Read bytes from storage & verify SHA-256 integrity (SA-50 / SA-56)
+        raw_bytes, resolved_mime = storage_svc.read_document_bytes(
+            target_version.file_path_storage,
+            storage_root=storage_root,
+        )
+        effective_mime = target_version.mime_type or resolved_mime
+        actual_hash = compute_content_sha256(raw_bytes, effective_mime)
+        if target_version.file_hash_sha256 and actual_hash != target_version.file_hash_sha256:
+            raise ValueError(
+                f"SHA-256 integrity mismatch for '{doc.code}' v{target_version.version_number}: "
+                f"expected {target_version.file_hash_sha256[:12]}..., got {actual_hash[:12]}..."
+            )
+
+        # 2. Extract page-indexed text & headings (SA-52)
+        extraction = extract_svc.extract_document(
+            raw_bytes,
+            content_type=effective_mime,
+            filename=target_version.file_name,
+        )
+        target_job.total_pages = extraction.total_pages
+        append_sync_log(
+            db,
+            job_id=target_job.id,
+            stage=SYNC_LOG_STAGE_EXTRACTOR,
+            level=(
+                SyncLogLevelEnum.WARNING.value
+                if extraction.is_incomplete
+                else SyncLogLevelEnum.INFO.value
+            ),
+            message=(
+                f"Extracted {extraction.total_pages} page(s), {extraction.total_chars} chars, "
+                f"{len(extraction.detected_headings)} heading(s)."
+            ),
+            details={
+                "total_pages": extraction.total_pages,
+                "total_chars": extraction.total_chars,
+                "headings_count": len(extraction.detected_headings),
+                "warnings": extraction.warnings,
+            },
+        )
+
+        # 3. Semantic & recursive chunking (SA-53)
+        active_log_stage = SYNC_LOG_STAGE_CHUNKER
+        target_job.pipeline_stage = SyncPipelineStageEnum.CHUNKING.value
+        effective_chunk_cfg = chunk_config or chunk_svc.ChunkingConfig(
+            chunk_size=target_job.chunk_size or DEFAULT_CHUNK_SIZE,
+            chunk_overlap=(
+                target_job.chunk_overlap
+                if target_job.chunk_overlap is not None
+                else DEFAULT_CHUNK_OVERLAP
+            ),
+        )
+        chunks = chunk_svc.chunk_extraction_result(
+            extraction,
+            school_code=doc.school,
+            document_title=doc.title,
+            document_code=doc.code,
+            config=effective_chunk_cfg,
+            extra_metadata={
+                "category": doc.category,
+                "version_number": target_version.version_number,
+                "file_hash_sha256": actual_hash,
+            },
+        )
+        if not chunks:
+            raise ValueError(
+                f"Document '{doc.code}' v{target_version.version_number} produced 0 chunks."
+            )
+
+        detected_programs = sorted({code for ch in chunks for code in ch.program_codes})
+        append_sync_log(
+            db,
+            job_id=target_job.id,
+            stage=SYNC_LOG_STAGE_CHUNKER,
+            level=SyncLogLevelEnum.INFO.value,
+            message=(
+                f"Generated {len(chunks)} semantic chunk(s) "
+                f"(chunk_size={effective_chunk_cfg.chunk_size}, "
+                f"overlap={effective_chunk_cfg.chunk_overlap})."
+            ),
+            details={
+                "total_chunks": len(chunks),
+                "total_tokens": sum(ch.token_count for ch in chunks),
+                "program_codes": detected_programs,
+            },
+        )
+
+        # 4. Generate 1024d embeddings & upsert into knowledge.chunks (SA-54)
+        active_log_stage = SYNC_LOG_STAGE_EMBEDDER
+        target_job.pipeline_stage = SyncPipelineStageEnum.EMBEDDING.value
+        should_activate = doc.status in (
+            DocumentStatusEnum.PUBLISHED.value,
+            DocumentStatusEnum.DRAFT.value,
+        )
+        indexed_res = await embed_svc.index_version_chunks(
+            db,
+            document=doc,
+            version=target_version,
+            chunks=chunks,
+            embedding_model=embedding_model or target_job.embedding_model,
+            activate=should_activate,
+            replace_existing=True,
+            commit=False,
+        )
+
+        # 5. Promote active version pointer atomically inside the same transaction
+        active_log_stage = SYNC_LOG_STAGE_PGVECTOR_WRITER
+        target_job.pipeline_stage = SyncPipelineStageEnum.INDEXING.value
+        if should_activate and doc.current_version_id != target_version.id:
+            await db.execute(
+                update(CorpusDocumentVersion)
+                .where(
+                    CorpusDocumentVersion.document_id == doc.id,
+                    CorpusDocumentVersion.id != target_version.id,
+                )
+                .values(is_active=False)
+            )
+            for ver in versions:
+                ver.is_active = ver.id == target_version.id
+            target_version.is_active = True
+            doc.current_version_id = target_version.id
+
+        completed_at = datetime.now(UTC)
+        duration_ms = _duration_ms_since(started_at, completed_at)
+
+        target_job.pipeline_stage = SyncPipelineStageEnum.COMPLETED.value
+        target_job.status = SyncJobStatusEnum.SYNCED.value
+        target_job.embedding_model = indexed_res.embedding_model
+        target_job.total_pages = extraction.total_pages
+        target_job.total_chunks = indexed_res.chunks_indexed
+        target_job.total_tokens = indexed_res.total_tokens
+        target_job.completed_at = completed_at
+        target_job.duration_ms = duration_ms
+        target_job.error_message = None
+        target_job.error_traceback = None
+        doc.updated_at = completed_at
+
+        append_sync_log(
+            db,
+            job_id=target_job.id,
+            stage=SYNC_LOG_STAGE_PGVECTOR_WRITER,
+            level=SyncLogLevelEnum.INFO.value,
+            message=(
+                f"Indexed {indexed_res.chunks_indexed} chunk(s) "
+                f"({indexed_res.total_tokens} tokens) "
+                f"via {indexed_res.embedding_provider}/{indexed_res.embedding_model} "
+                f"in {duration_ms}ms."
+            ),
+            details={
+                "document_id": str(doc.id),
+                "version_id": str(target_version.id),
+                "chunks_indexed": indexed_res.chunks_indexed,
+                "total_tokens": indexed_res.total_tokens,
+                "previous_chunks_deactivated": indexed_res.previous_chunks_deactivated,
+                "embedding_model": indexed_res.embedding_model,
+                "embedding_provider": indexed_res.embedding_provider,
+                "duration_ms": duration_ms,
+            },
+        )
+        record_document_audit(
+            db,
+            actor_type="SYSTEM",
+            actor_id="sa57-indexer",
+            action="knowledge.document.indexed",
+            entity_id=doc.id,
+            metadata={
+                "document_code": doc.code,
+                "version_number": target_version.version_number,
+                "job_id": str(target_job.id),
+                "chunks_indexed": indexed_res.chunks_indexed,
+                "total_tokens": indexed_res.total_tokens,
+                "embedding_model": indexed_res.embedding_model,
+                "duration_ms": duration_ms,
+            },
+        )
+
+        await db.commit()
+
+        return DocumentIndexingResult(
+            document_id=doc.id,
+            document_code=doc.code,
+            version_id=target_version.id,
+            version_number=target_version.version_number,
+            job_id=target_job.id,
+            action_type=target_job.action_type,
+            job_status=target_job.status,
+            pipeline_stage=target_job.pipeline_stage,
+            index_status=IndexStatusEnum.INDEXED.value,
+            skipped=False,
+            total_pages=extraction.total_pages,
+            chunks_indexed=indexed_res.chunks_indexed,
+            total_tokens=indexed_res.total_tokens,
+            previous_chunks_deactivated=indexed_res.previous_chunks_deactivated,
+            embedding_model=indexed_res.embedding_model,
+            embedding_provider=indexed_res.embedding_provider,
+            indexed_at=completed_at,
+            duration_ms=duration_ms,
+        )
+
+    except Exception as exc:
+        logger.warning(
+            "Document indexing failed for '%s' (doc_id=%s, job_id=%s, stage=%s): %s",
+            doc.code,
+            doc.id,
+            target_job.id,
+            active_log_stage,
+            exc,
+        )
+        await db.rollback()
+
+        failed_at = datetime.now(UTC)
+        duration_ms = _duration_ms_since(started_at, failed_at)
+        error_msg = str(exc)[:2000]
+        error_tb = traceback.format_exc()[:8000]
+
+        # Re-load job after rollback if DB session detached it; keep local reference for mocks
+        refetched_job_res = await db.execute(
+            select(DocumentSyncJob).where(DocumentSyncJob.id == target_job.id)
+        )
+        persisted_job = refetched_job_res.scalar_one_or_none() or target_job
+
+        persisted_job.pipeline_stage = SyncPipelineStageEnum.FAILED.value
+        persisted_job.status = SyncJobStatusEnum.FAILED.value
+        persisted_job.retry_count = (persisted_job.retry_count or 0) + 1
+        persisted_job.error_message = error_msg
+        persisted_job.error_traceback = error_tb
+        persisted_job.completed_at = failed_at
+        persisted_job.duration_ms = duration_ms
+
+        append_sync_log(
+            db,
+            job_id=persisted_job.id,
+            stage=active_log_stage,
+            level=SyncLogLevelEnum.ERROR.value,
+            message=f"Indexing failed at stage {active_log_stage}: {error_msg}",
+            details={
+                "document_id": str(doc.id),
+                "version_id": str(target_version.id),
+                "error_type": type(exc).__name__,
+                "retry_count": persisted_job.retry_count,
+            },
+        )
+        record_document_audit(
+            db,
+            actor_type="SYSTEM",
+            actor_id="sa57-indexer",
+            action="knowledge.document.index_failed",
+            entity_id=doc.id,
+            reason=error_msg[:500],
+            metadata={
+                "document_code": doc.code,
+                "version_number": target_version.version_number,
+                "job_id": str(persisted_job.id),
+                "stage": active_log_stage,
+                "error_type": type(exc).__name__,
+            },
+        )
+        await db.commit()
+
+        return DocumentIndexingResult(
+            document_id=doc.id,
+            document_code=doc.code,
+            version_id=target_version.id,
+            version_number=target_version.version_number,
+            job_id=persisted_job.id,
+            action_type=persisted_job.action_type,
+            job_status=SyncJobStatusEnum.FAILED.value,
+            pipeline_stage=SyncPipelineStageEnum.FAILED.value,
+            index_status=IndexStatusEnum.FAILED.value,
+            skipped=False,
+            total_pages=persisted_job.total_pages or 0,
+            chunks_indexed=0,
+            total_tokens=0,
+            indexed_at=failed_at,
+            duration_ms=duration_ms,
+            error_message=error_msg,
+        )
+
+
+async def process_pending_sync_jobs(
+    db: AsyncSession,
+    *,
+    action_types: list[str] | None = None,
+    limit: int = 50,
+    storage_root: Path | None = None,
+    chunk_config: chunk_svc.ChunkingConfig | None = None,
+    embedding_model: str | None = None,
+) -> BatchSyncProcessingSummary:
+    """Drain FIFO PENDING DocumentSyncJobs through the automated SA-57 indexing pipeline."""
+    pending_jobs = await list_pending_sync_jobs(
+        db,
+        action_types=action_types,
+        limit=limit,
+    )
+    summary = BatchSyncProcessingSummary(total_jobs_polled=len(pending_jobs))
+
+    for job in pending_jobs:
+        ver_res = await db.execute(
+            select(CorpusDocumentVersion).where(CorpusDocumentVersion.id == job.version_id)
+        )
+        version = ver_res.scalar_one_or_none()
+        if version is None:
+            job.status = SyncJobStatusEnum.FAILED.value
+            job.pipeline_stage = SyncPipelineStageEnum.FAILED.value
+            job.error_message = f"Referenced version '{job.version_id}' does not exist."
+            job.completed_at = datetime.now(UTC)
+            await db.commit()
+            summary.failed += 1
+            continue
+
+        result = await process_and_index_document(
+            version.document_id,
+            db,
+            job_id=job.id,
+            storage_root=storage_root,
+            chunk_config=chunk_config,
+            embedding_model=embedding_model,
+        )
+        summary.results.append(result)
+        if result.skipped:
+            summary.skipped += 1
+        elif result.job_status == SyncJobStatusEnum.SYNCED.value:
+            summary.succeeded += 1
+            summary.total_chunks_indexed += result.chunks_indexed
+        else:
+            summary.failed += 1
+
+    return summary
+
+
+async def run_background_document_indexing(
+    session_factory: Callable[[], Any],
+    document_id: uuid.UUID,
+    *,
+    job_id: uuid.UUID | None = None,
+    version_id: uuid.UUID | None = None,
+    force_reindex: bool = False,
+    storage_root: Path | None = None,
+) -> DocumentIndexingResult | None:
+    """FastAPI BackgroundTasks entrypoint that opens an isolated AsyncSession and runs SA-57."""
+    try:
+        async with session_factory() as db:
+            return await process_and_index_document(
+                document_id,
+                db,
+                job_id=job_id,
+                version_id=version_id,
+                force_reindex=force_reindex,
+                storage_root=storage_root,
+            )
+    except Exception as exc:
+        logger.exception(
+            "Background document indexing failed unexpectedly (document_id=%s, job_id=%s): %s",
+            document_id,
+            job_id,
+            exc,
+        )
+        return None

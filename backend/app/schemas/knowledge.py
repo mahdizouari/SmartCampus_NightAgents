@@ -153,6 +153,8 @@ class DocumentResponse(BaseModel):
     status: str
     is_published: bool = False
     index_status: str = "NOT_INDEXED"
+    total_chunks: int | None = None
+    indexed_at: datetime | None = None
     created_by: UUID | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -344,3 +346,43 @@ class DocumentSyncLogListResponse(BaseModel):
     job_id: UUID
     items: list[DocumentSyncLogResponse]
     total: int
+
+
+# ---------------------------------------------------------------------------
+# SA-57 Automated Ingestion & Indexing Pipeline Schemas
+# ---------------------------------------------------------------------------
+
+
+class DocumentIndexingResult(BaseModel):
+    """Outcome of running the end-to-end Extract -> Hash -> Chunk -> Embed -> Upsert pipeline."""
+
+    document_id: UUID
+    document_code: str
+    version_id: UUID | None = None
+    version_number: int | None = None
+    job_id: UUID | None = None
+    action_type: str | None = None
+    job_status: str
+    pipeline_stage: str
+    index_status: str
+    skipped: bool = False
+    total_pages: int = 0
+    chunks_indexed: int = 0
+    total_tokens: int = 0
+    previous_chunks_deactivated: int = 0
+    embedding_model: str | None = None
+    embedding_provider: str | None = None
+    indexed_at: datetime | None = None
+    duration_ms: int | None = None
+    error_message: str | None = None
+
+
+class BatchSyncProcessingSummary(BaseModel):
+    """Summary returned after draining queued PENDING synchronization jobs (SA-57)."""
+
+    total_jobs_polled: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    skipped: int = 0
+    total_chunks_indexed: int = 0
+    results: list[DocumentIndexingResult] = Field(default_factory=list)

@@ -20,12 +20,14 @@ from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Body,
     Depends,
     File,
     Form,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
     status,
@@ -36,16 +38,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import async_session_factory, get_db
 from app.core.deps import CurrentActor, require_roles
 from app.models.catalog import Program
 from app.models.documents_rag import CorpusDocument, CorpusDocumentVersion, DocumentSyncJob
 from app.schemas.knowledge import (
     ALLOWED_MIME_TYPES,
     MAX_DOCUMENT_FILE_SIZE_BYTES,
+    BatchSyncProcessingSummary,
     ChangeDetectionResponse,
     ChangeTypeEnum,
     DocumentCategoryEnum,
+    DocumentIndexingResult,
     DocumentListResponse,
     DocumentResponse,
     DocumentStatusEnum,
@@ -88,6 +92,39 @@ RequireDocumentStaffReader = Annotated[
 ]
 
 STAFF_ROLES = {"admin", "responsable", "direction", "rh"}
+
+
+def get_background_indexer_session_factory(request: Request) -> Any | None:
+    """Return the AsyncSession factory used for SA-57 FastAPI BackgroundTasks.
+
+    Returns ``None`` when ``AUTO_INDEX_DOCUMENTS_IN_BACKGROUND`` is disabled or when
+    ``get_db`` is overridden by unit tests (unless this dependency is explicitly overridden).
+    """
+    if not settings.AUTO_INDEX_DOCUMENTS_IN_BACKGROUND:
+        return None
+    if get_db in request.app.dependency_overrides:
+        return None
+    return async_session_factory
+
+
+def _schedule_background_indexing(
+    background_tasks: BackgroundTasks,
+    session_factory: Any | None,
+    *,
+    document_id: uuid.UUID,
+    job_id: uuid.UUID | None = None,
+    version_id: uuid.UUID | None = None,
+) -> None:
+    """Enqueue non-blocking SA-57 extraction -> chunking -> embedding task when enabled."""
+    if session_factory is None:
+        return
+    background_tasks.add_task(
+        sync_svc.run_background_document_indexing,
+        session_factory,
+        document_id,
+        job_id=job_id,
+        version_id=version_id,
+    )
 
 
 def _build_content_disposition(file_name: str) -> str:
@@ -156,6 +193,18 @@ def _build_document_response(
         effective_latest_version.version_number if effective_latest_version else None
     )
 
+    effective_current_job = current_job if current_job is not None else latest_job
+    total_chunks: int | None = None
+    indexed_at: datetime | None = None
+    if (
+        effective_current_job is not None
+        and effective_current_job.status == SyncJobStatusEnum.SYNCED.value
+        and effective_current_job.action_type
+        in (SyncActionTypeEnum.INGEST.value, SyncActionTypeEnum.REINDEX.value)
+    ):
+        total_chunks = effective_current_job.total_chunks
+        indexed_at = effective_current_job.completed_at
+
     return DocumentResponse(
         id=doc.id,
         code=doc.code,
@@ -169,6 +218,8 @@ def _build_document_response(
         status=doc.status,
         is_published=(doc.status == DocumentStatusEnum.PUBLISHED.value),
         index_status=index_status,
+        total_chunks=total_chunks,
+        indexed_at=indexed_at,
         created_by=doc.created_by,
         created_at=doc.created_at or datetime.now(UTC),
         updated_at=doc.updated_at or datetime.now(UTC),
@@ -291,7 +342,9 @@ async def _read_upload_or_content(
 )
 async def create_document(
     actor: RequireDocumentAdmin,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
+    indexer_session_factory: Any | None = Depends(get_background_indexer_session_factory),
     file: UploadFile | None = File(default=None),
     code: str = Form(..., min_length=2, max_length=64, pattern=r"^[A-Za-z0-9._-]+$"),
     title: str = Form(..., min_length=3, max_length=255),
@@ -458,6 +511,15 @@ async def create_document(
 
     # Refresh strictly AFTER commit so a post-commit failure can never delete committed disk files
     await db.refresh(doc)
+
+    if latest_job is not None:
+        _schedule_background_indexing(
+            background_tasks,
+            indexer_session_factory,
+            document_id=doc.id,
+            job_id=latest_job.id,
+            version_id=current_version.id if current_version else None,
+        )
 
     return _build_document_response(doc, latest_job, current_version, current_version)
 
@@ -664,6 +726,22 @@ async def get_sync_job_logs(
     return await sync_svc.get_sync_job_logs(db, job_id=job_id, actor=actor)
 
 
+@router.post(
+    "/sync-jobs/process",
+    response_model=BatchSyncProcessingSummary,
+    status_code=status.HTTP_200_OK,
+    summary="Drain pending document sync jobs through the SA-57 indexing pipeline",
+)
+async def process_pending_sync_jobs_endpoint(
+    actor: RequireDocumentAdmin,
+    db: AsyncSession = Depends(get_db),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> BatchSyncProcessingSummary:
+    """Process FIFO PENDING jobs (INGEST / REINDEX / DEACTIVATE / PURGE) immediately."""
+    await sync_svc.verify_actor_account_exists(db, actor)
+    return await sync_svc.process_pending_sync_jobs(db, limit=limit)
+
+
 # ---------------------------------------------------------------------------
 # Single-Document Routes (/{document_id}/*)
 # ---------------------------------------------------------------------------
@@ -705,7 +783,9 @@ async def update_document(
     document_id: uuid.UUID,
     payload: DocumentUpdate,
     actor: RequireDocumentAdmin,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
+    indexer_session_factory: Any | None = Depends(get_background_indexer_session_factory),
 ) -> DocumentResponse:
     doc = await _load_document_or_404(db, document_id, for_update=True)
     sync_svc.enforce_document_school_scope(actor, doc.school)
@@ -728,6 +808,15 @@ async def update_document(
         payload=payload,
         actor=actor,
     )
+
+    if triggered_job is not None:
+        _schedule_background_indexing(
+            background_tasks,
+            indexer_session_factory,
+            document_id=doc.id,
+            job_id=triggered_job.id,
+            version_id=triggered_job.version_id,
+        )
 
     (
         current_version,
@@ -815,7 +904,9 @@ async def upload_document_version(
     document_id: uuid.UUID,
     response: Response,
     actor: RequireDocumentVersionWriter,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
+    indexer_session_factory: Any | None = Depends(get_background_indexer_session_factory),
     file: UploadFile | None = File(default=None),
     content: str | None = Form(default=None),
     changelog: str | None = Form(default=None, max_length=2000),
@@ -843,6 +934,14 @@ async def upload_document_version(
     )
     if not result.created:
         response.status_code = status.HTTP_200_OK
+    elif result.sync_job is not None:
+        _schedule_background_indexing(
+            background_tasks,
+            indexer_session_factory,
+            document_id=document_id,
+            job_id=result.sync_job.id,
+            version_id=result.version.id,
+        )
     return result
 
 
@@ -910,12 +1009,14 @@ async def download_document_version_file(
 async def activate_document_version(
     document_id: uuid.UUID,
     actor: RequireDocumentVersionWriter,
+    background_tasks: BackgroundTasks,
     version_number: int = FastAPIPath(..., ge=1),
     db: AsyncSession = Depends(get_db),
+    indexer_session_factory: Any | None = Depends(get_background_indexer_session_factory),
     payload: VersionActivateRequest | None = Body(default=None),
 ) -> VersionActivateResponse:
     req = payload or VersionActivateRequest()
-    return await sync_svc.promote_document_version(
+    act_resp = await sync_svc.promote_document_version(
         db,
         document_id=document_id,
         target_version_number=version_number,
@@ -923,6 +1024,40 @@ async def activate_document_version(
         reason=req.reason,
         enqueue_reindex_if_unindexed=req.enqueue_reindex_if_unindexed,
         commit=True,
+    )
+    if act_resp.sync_job is not None:
+        _schedule_background_indexing(
+            background_tasks,
+            indexer_session_factory,
+            document_id=document_id,
+            job_id=act_resp.sync_job.id,
+            version_id=act_resp.active_version_id,
+        )
+    return act_resp
+
+
+@router.post(
+    "/{document_id}/index",
+    response_model=DocumentIndexingResult,
+    status_code=status.HTTP_200_OK,
+    summary="Trigger immediate end-to-end extraction, chunking & vector indexing (SA-57)",
+)
+async def trigger_document_indexing(
+    document_id: uuid.UUID,
+    actor: RequireDocumentAdmin,
+    db: AsyncSession = Depends(get_db),
+    force_reindex: bool = Query(
+        default=False,
+        description="Force full re-extraction and re-embedding even if SHA-256 is already indexed.",
+    ),
+) -> DocumentIndexingResult:
+    """Synchronously run SA-57 pipeline for a single document (RBAC & school-scoped)."""
+    doc = await _load_document_or_404(db, document_id, include_deleted=True)
+    sync_svc.enforce_document_school_scope(actor, doc.school)
+    return await sync_svc.process_and_index_document(
+        document_id,
+        db,
+        force_reindex=force_reindex,
     )
 
 
@@ -957,7 +1092,9 @@ async def list_document_sync_jobs(
 async def delete_document(
     document_id: uuid.UUID,
     actor: RequireDocumentVersionWriter,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
+    indexer_session_factory: Any | None = Depends(get_background_indexer_session_factory),
     purge_storage: bool = Query(
         default=False,
         description=(
@@ -966,9 +1103,17 @@ async def delete_document(
     ),
 ) -> None:
     doc = await _load_document_or_404(db, document_id, for_update=True)
-    await sync_svc.record_document_deletion(
+    del_job = await sync_svc.record_document_deletion(
         db,
         doc=doc,
         actor=actor,
         purge_storage=purge_storage,
     )
+    if del_job is not None:
+        _schedule_background_indexing(
+            background_tasks,
+            indexer_session_factory,
+            document_id=doc.id,
+            job_id=del_job.id,
+            version_id=del_job.version_id,
+        )

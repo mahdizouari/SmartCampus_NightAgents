@@ -478,6 +478,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Path containing manifest.json and scraped .md files.",
     )
     parser.add_argument(
+        "--index",
+        action="store_true",
+        help="Also run the SA-57 Extract -> Chunk -> Embed -> pgvector pipeline on pending jobs.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit full JSON summary to stdout.",
@@ -496,14 +501,20 @@ async def _async_main() -> None:
     engine = create_async_engine(settings.async_database_url, echo=False)
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    indexing_summary = None
     try:
         async with session_factory() as db:
             summary = await sync_iit_corpus_to_db(db, corpus_dir=args.corpus_dir)
+            if args.index:
+                indexing_summary = await sync_svc.process_pending_sync_jobs(db, limit=200)
     finally:
         await engine.dispose()
 
     if args.json:
-        print(json.dumps(asdict(summary), indent=2, ensure_ascii=False))
+        payload: dict[str, Any] = asdict(summary)
+        if indexing_summary is not None:
+            payload["indexing"] = indexing_summary.model_dump(mode="json")
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         logger.info(
             "IIT Corpus Sync Complete: manifest=%d | created_new=%d | updated_versions=%d | "
@@ -515,6 +526,14 @@ async def _async_main() -> None:
             summary.skipped_unchanged,
             summary.jobs_enqueued,
         )
+        if indexing_summary is not None:
+            logger.info(
+                "SA-57 Indexing Complete: polled=%d | succeeded=%d | failed=%d | chunks=%d",
+                indexing_summary.total_jobs_polled,
+                indexing_summary.succeeded,
+                indexing_summary.failed,
+                indexing_summary.total_chunks_indexed,
+            )
 
 
 if __name__ == "__main__":
