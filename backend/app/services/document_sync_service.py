@@ -2308,6 +2308,57 @@ async def process_and_index_document(
                 )
             )
             target_version = v_res.scalar_one_or_none()
+        if target_version is None or target_version.document_id != doc.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Sync job '{job_id}' does not belong to document '{document_id}'.",
+            )
+        if not force_reindex and target_job.status in (
+            SyncJobStatusEnum.CANCELLED.value,
+            SyncJobStatusEnum.SYNCED.value,
+            SyncJobStatusEnum.PROCESSING.value,
+        ):
+            cur_ver = (
+                versions_by_id.get(doc.current_version_id)
+                if doc.current_version_id
+                else None
+            )
+            lat_ver = versions[0] if versions else target_version
+            cur_job = (
+                next((j for j in all_jobs if j.version_id == cur_ver.id), None)
+                if cur_ver is not None
+                else None
+            )
+            lat_job = (
+                next((j for j in all_jobs if j.version_id == lat_ver.id), None)
+                if lat_ver is not None
+                else target_job
+            )
+            derived_status = compute_document_index_status(
+                doc,
+                current_version=cur_ver,
+                latest_version=lat_ver,
+                current_job=cur_job,
+                latest_version_job=lat_job,
+            )
+            return DocumentIndexingResult(
+                document_id=doc.id,
+                document_code=doc.code,
+                version_id=target_version.id,
+                version_number=target_version.version_number,
+                job_id=target_job.id,
+                action_type=target_job.action_type,
+                job_status=target_job.status,
+                pipeline_stage=target_job.pipeline_stage,
+                index_status=derived_status,
+                skipped=True,
+                total_pages=target_job.total_pages or 0,
+                chunks_indexed=target_job.total_chunks or 0,
+                total_tokens=target_job.total_tokens or 0,
+                embedding_model=target_job.embedding_model,
+                indexed_at=target_job.completed_at,
+                duration_ms=0,
+            )
     else:
         if version_id is not None:
             target_version = versions_by_id.get(version_id)
@@ -2468,6 +2519,15 @@ async def process_and_index_document(
     # Commit PROCESSING transition immediately so live observers see it and
     # a subsequent rollback on failure preserves the job row for FAILED logging.
     await db.commit()
+
+    # Capture plain Python scalars before try/rollback so asyncpg attribute
+    # expiration on db.rollback() can never trigger sqlalchemy MissingGreenlet.
+    doc_id_val = doc.id
+    doc_code_val = doc.code
+    target_ver_id = target_version.id
+    target_ver_num = target_version.version_number
+    target_job_id = target_job.id
+    target_job_action = target_job.action_type
 
     try:
         # 1. Read bytes from storage & verify SHA-256 integrity (SA-50 / SA-56)
@@ -2672,9 +2732,9 @@ async def process_and_index_document(
     except Exception as exc:
         logger.warning(
             "Document indexing failed for '%s' (doc_id=%s, job_id=%s, stage=%s): %s",
-            doc.code,
-            doc.id,
-            target_job.id,
+            doc_code_val,
+            doc_id_val,
+            target_job_id,
             active_log_stage,
             exc,
         )
@@ -2685,15 +2745,17 @@ async def process_and_index_document(
         error_msg = str(exc)[:2000]
         error_tb = traceback.format_exc()[:8000]
 
-        # Re-load job after rollback if DB session detached it; keep local reference for mocks
+        # Re-load job after rollback using plain scalar ID so asyncpg never lazy-loads
         refetched_job_res = await db.execute(
-            select(DocumentSyncJob).where(DocumentSyncJob.id == target_job.id)
+            select(DocumentSyncJob).where(DocumentSyncJob.id == target_job_id)
         )
         persisted_job = refetched_job_res.scalar_one_or_none() or target_job
 
+        next_retry_count = (persisted_job.retry_count or 0) + 1
+        persisted_total_pages = persisted_job.total_pages or 0
         persisted_job.pipeline_stage = SyncPipelineStageEnum.FAILED.value
         persisted_job.status = SyncJobStatusEnum.FAILED.value
-        persisted_job.retry_count = (persisted_job.retry_count or 0) + 1
+        persisted_job.retry_count = next_retry_count
         persisted_job.error_message = error_msg
         persisted_job.error_traceback = error_tb
         persisted_job.completed_at = failed_at
@@ -2701,15 +2763,15 @@ async def process_and_index_document(
 
         append_sync_log(
             db,
-            job_id=persisted_job.id,
+            job_id=target_job_id,
             stage=active_log_stage,
             level=SyncLogLevelEnum.ERROR.value,
             message=f"Indexing failed at stage {active_log_stage}: {error_msg}",
             details={
-                "document_id": str(doc.id),
-                "version_id": str(target_version.id),
+                "document_id": str(doc_id_val),
+                "version_id": str(target_ver_id),
                 "error_type": type(exc).__name__,
-                "retry_count": persisted_job.retry_count,
+                "retry_count": next_retry_count,
             },
         )
         record_document_audit(
@@ -2717,12 +2779,12 @@ async def process_and_index_document(
             actor_type="SYSTEM",
             actor_id="sa57-indexer",
             action="knowledge.document.index_failed",
-            entity_id=doc.id,
+            entity_id=doc_id_val,
             reason=error_msg[:500],
             metadata={
-                "document_code": doc.code,
-                "version_number": target_version.version_number,
-                "job_id": str(persisted_job.id),
+                "document_code": doc_code_val,
+                "version_number": target_ver_num,
+                "job_id": str(target_job_id),
                 "stage": active_log_stage,
                 "error_type": type(exc).__name__,
             },
@@ -2730,17 +2792,17 @@ async def process_and_index_document(
         await db.commit()
 
         return DocumentIndexingResult(
-            document_id=doc.id,
-            document_code=doc.code,
-            version_id=target_version.id,
-            version_number=target_version.version_number,
-            job_id=persisted_job.id,
-            action_type=persisted_job.action_type,
+            document_id=doc_id_val,
+            document_code=doc_code_val,
+            version_id=target_ver_id,
+            version_number=target_ver_num,
+            job_id=target_job_id,
+            action_type=target_job_action,
             job_status=SyncJobStatusEnum.FAILED.value,
             pipeline_stage=SyncPipelineStageEnum.FAILED.value,
             index_status=IndexStatusEnum.FAILED.value,
             skipped=False,
-            total_pages=persisted_job.total_pages or 0,
+            total_pages=persisted_total_pages,
             chunks_indexed=0,
             total_tokens=0,
             indexed_at=failed_at,
@@ -2754,32 +2816,55 @@ async def process_pending_sync_jobs(
     *,
     action_types: list[str] | None = None,
     limit: int = 50,
+    school_scope: str | None = None,
     storage_root: Path | None = None,
     chunk_config: chunk_svc.ChunkingConfig | None = None,
     embedding_model: str | None = None,
 ) -> BatchSyncProcessingSummary:
-    """Drain FIFO PENDING DocumentSyncJobs through the automated SA-57 indexing pipeline."""
+    """Drain FIFO PENDING DocumentSyncJobs through the automated SA-57 indexing pipeline.
+
+    When ``school_scope`` is set (e.g. for a school-scoped ``responsable``), only jobs
+    belonging to documents in that school are processed and returned.
+    """
+    normalized_school = school_scope.strip().lower() if school_scope else None
+    fetch_limit = max(limit * 5, 500) if normalized_school else limit
+
     pending_jobs = await list_pending_sync_jobs(
         db,
         action_types=action_types,
-        limit=limit,
+        limit=fetch_limit,
     )
-    summary = BatchSyncProcessingSummary(total_jobs_polled=len(pending_jobs))
+    summary = BatchSyncProcessingSummary(total_jobs_polled=0)
 
     for job in pending_jobs:
+        if summary.total_jobs_polled >= limit:
+            break
+
         ver_res = await db.execute(
             select(CorpusDocumentVersion).where(CorpusDocumentVersion.id == job.version_id)
         )
         version = ver_res.scalar_one_or_none()
         if version is None:
+            if normalized_school is not None:
+                continue
             job.status = SyncJobStatusEnum.FAILED.value
             job.pipeline_stage = SyncPipelineStageEnum.FAILED.value
             job.error_message = f"Referenced version '{job.version_id}' does not exist."
             job.completed_at = datetime.now(UTC)
             await db.commit()
+            summary.total_jobs_polled += 1
             summary.failed += 1
             continue
 
+        if normalized_school is not None:
+            doc_res = await db.execute(
+                select(CorpusDocument).where(CorpusDocument.id == version.document_id)
+            )
+            doc_obj = doc_res.scalar_one_or_none()
+            if doc_obj is None or (doc_obj.school or "").strip().lower() != normalized_school:
+                continue
+
+        summary.total_jobs_polled += 1
         result = await process_and_index_document(
             version.document_id,
             db,

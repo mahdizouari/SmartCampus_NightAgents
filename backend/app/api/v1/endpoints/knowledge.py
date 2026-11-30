@@ -197,7 +197,8 @@ def _build_document_response(
     total_chunks: int | None = None
     indexed_at: datetime | None = None
     if (
-        effective_current_job is not None
+        doc.status != DocumentStatusEnum.DELETED.value
+        and effective_current_job is not None
         and effective_current_job.status == SyncJobStatusEnum.SYNCED.value
         and effective_current_job.action_type
         in (SyncActionTypeEnum.INGEST.value, SyncActionTypeEnum.REINDEX.value)
@@ -737,9 +738,21 @@ async def process_pending_sync_jobs_endpoint(
     db: AsyncSession = Depends(get_db),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> BatchSyncProcessingSummary:
-    """Process FIFO PENDING jobs (INGEST / REINDEX / DEACTIVATE / PURGE) immediately."""
+    """Process FIFO PENDING jobs (INGEST / REINDEX / DEACTIVATE / PURGE) immediately.
+
+    Enforces school isolation when called by a school-scoped ``responsable`` actor.
+    """
     await sync_svc.verify_actor_account_exists(db, actor)
-    return await sync_svc.process_pending_sync_jobs(db, limit=limit)
+    scoped_school = (
+        actor.school_scope.strip().lower()
+        if actor.role == "responsable" and actor.school_scope
+        else None
+    )
+    return await sync_svc.process_pending_sync_jobs(
+        db,
+        limit=limit,
+        school_scope=scoped_school,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -397,14 +397,19 @@ async def seed_and_index_official_corpus(
         existing_doc = existing_res.scalar_one_or_none()
 
         if existing_doc is None:
-            doc, job = await _register_initial_document(
-                db,
-                actor=effective_actor,
-                entry=entry,
-                raw_bytes=raw_bytes,
-                target_program_id=target_prog_id,
-                storage_root=storage_root,
-            )
+            try:
+                doc, job = await _register_initial_document(
+                    db,
+                    actor=effective_actor,
+                    entry=entry,
+                    raw_bytes=raw_bytes,
+                    target_program_id=target_prog_id,
+                    storage_root=storage_root,
+                )
+            except Exception as exc:
+                summary.documents_failed += 1
+                summary.errors.append(f"{code}: {exc}")
+                continue
             summary.created_new += 1
             docs_to_index.append((doc.id, job.id))
             continue

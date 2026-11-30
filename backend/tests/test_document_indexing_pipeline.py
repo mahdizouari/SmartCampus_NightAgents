@@ -22,10 +22,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import status
+from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 
-from app.api.v1.endpoints.knowledge import get_background_indexer_session_factory
+from app.api.v1.endpoints.knowledge import (
+    _build_document_response,
+    get_background_indexer_session_factory,
+)
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import CurrentActor, create_access_token
@@ -679,3 +682,237 @@ async def test_seed_and_index_official_corpus_iit_isb_isa(tmp_path: Path):
     assert run3.skipped_unchanged == 2
     assert run3.documents_indexed == 3
     assert run3.total_chunks_indexed >= 1
+
+
+# ---------------------------------------------------------------------------
+# 4. Review Fix Regression Tests (Race, RBAC Scope, Rollback Safety, Polish)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cancelled_synced_job_skip_and_job_ownership_check(tmp_path: Path):
+    """Stale CANCELLED/SYNCED job_id never resurrects v1 or reverts v2; wrong doc_id -> 404."""
+    db = InMemoryPipelineSession()
+    actor = CurrentActor(account_id=str(ADMIN_ID), role="admin")
+    doc, ver1, job1 = _seed_doc_with_file(db, tmp_path, code="IIT-RACE-01")
+    other_doc, _, _ = _seed_doc_with_file(
+        db,
+        tmp_path,
+        code="ISB-OTHER-01",
+        title="ISB Other Doc",
+        school="isb",
+        raw_bytes=b"# ISB Other\n\nGuide business.\n",
+        file_name="isb_other.md",
+    )
+
+    # Uploading v2 while v1 job1 is still PENDING cancels job1 and enqueues job2
+    v2_resp = await sync_svc.create_document_version(
+        db,
+        document_id=doc.id,
+        actor=actor,
+        file_bytes=SAMPLE_IIT_MD_V2,
+        filename="brochure_v2.md",
+        declared_mime_type="text/markdown",
+        activate_immediately=False,
+        storage_root=tmp_path,
+    )
+    assert job1.status == SyncJobStatusEnum.CANCELLED.value
+    assert v2_resp.sync_job is not None
+
+    # Index v2 first -> v2 becomes active current_version_id with active chunks
+    r_v2 = await sync_svc.process_and_index_document(
+        doc.id, db, job_id=v2_resp.sync_job.id, storage_root=tmp_path
+    )
+    assert r_v2.job_status == SyncJobStatusEnum.SYNCED.value
+    assert doc.current_version_id == v2_resp.version.id
+
+    # Late BackgroundTasks arrives for superseded CANCELLED job1 -> must short-circuit cleanly
+    r_stale = await sync_svc.process_and_index_document(
+        doc.id, db, job_id=job1.id, storage_root=tmp_path
+    )
+    assert r_stale.skipped is True
+    assert r_stale.job_status == SyncJobStatusEnum.CANCELLED.value
+    assert job1.status == SyncJobStatusEnum.CANCELLED.value
+    assert doc.current_version_id == v2_resp.version.id
+    assert any(c.is_active for c in db.chunks.values() if c.version_id == v2_resp.version.id)
+    assert not any(c.version_id == ver1.id for c in db.chunks.values())
+
+    # Already SYNCED job2 passed explicitly -> skipped cleanly
+    r_dup = await sync_svc.process_and_index_document(
+        doc.id, db, job_id=v2_resp.sync_job.id, storage_root=tmp_path
+    )
+    assert r_dup.skipped is True
+    assert r_dup.job_status == SyncJobStatusEnum.SYNCED.value
+
+    # Mismatched (document_id, job_id) ownership -> 404
+    with pytest.raises(HTTPException) as exc_info:
+        await sync_svc.process_and_index_document(
+            other_doc.id, db, job_id=job1.id, storage_root=tmp_path
+        )
+    assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
+
+
+def test_sync_jobs_process_enforces_responsable_school_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """IIT-scoped responsable draining /sync-jobs/process only sees & processes IIT jobs."""
+    monkeypatch.setattr(settings, "STORAGE_ROOT", str(tmp_path))
+
+    resp_iit_id = uuid.UUID("00000000-0000-0000-0000-000000000511")
+    shared_db = InMemoryPipelineSession()
+    shared_db.accounts[resp_iit_id] = Account(
+        id=resp_iit_id,
+        email="resp.iit@smartcampus.tn",
+        full_name="Responsable IIT",
+        auth_provider="EMAIL_OTP",
+        is_active=True,
+    )
+
+    iit_doc, _, iit_job = _seed_doc_with_file(
+        shared_db, tmp_path, code="IIT-SCOPE-01", school="iit"
+    )
+    isb_doc, _, isb_job = _seed_doc_with_file(
+        shared_db,
+        tmp_path,
+        code="ISB-SCOPE-02",
+        title="Guide ISB",
+        school="isb",
+        raw_bytes=b"# ISB Finance\n\nProgramme Licence Finance ISB.\n",
+        file_name="isb_scope.md",
+    )
+
+    async def _override_get_db():
+        yield shared_db
+
+    app.dependency_overrides[get_db] = _override_get_db
+    resp_iit_token = create_access_token(
+        account_id=str(resp_iit_id),
+        role="responsable",
+        school_scope="iit",
+    )
+
+    try:
+        with TestClient(app) as client:
+            res = client.post(
+                "/api/v1/knowledge/documents/sync-jobs/process",
+                headers={"Authorization": f"Bearer {resp_iit_token}"},
+            )
+            assert res.status_code == status.HTTP_200_OK
+            body = res.json()
+            assert body["total_jobs_polled"] == 1
+            assert body["succeeded"] == 1
+            assert len(body["results"]) == 1
+            assert body["results"][0]["document_id"] == str(iit_doc.id)
+            assert body["results"][0]["document_code"] == "IIT-SCOPE-01"
+            assert iit_job.status == SyncJobStatusEnum.SYNCED.value
+            # Cross-school ISB job must remain completely untouched
+            assert isb_job.status == SyncJobStatusEnum.PENDING.value
+            assert str(isb_doc.id) not in json.dumps(body)
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_rollback_failure_handler_never_reads_expired_orm_attrs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Simulates asyncpg attribute expiration on rollback() to guard against MissingGreenlet."""
+
+    class _ExpiringSession(InMemoryPipelineSession):
+        def __init__(self) -> None:
+            super().__init__()
+            self.expired_targets: list[Any] = []
+
+        async def rollback(self) -> None:
+            await super().rollback()
+            # Simulate asyncpg detaching/expiring ORM instances mutated before rollback
+            for obj in self.expired_targets:
+                obj.__dict__["_expired_guard"] = True
+
+    class _StrictAttrGuard:
+        """Proxy raising MissingGreenlet-like error on attribute access once expired."""
+
+        def __init__(self, target: Any) -> None:
+            object.__setattr__(self, "_target", target)
+
+        def __getattr__(self, name: str) -> Any:
+            target = object.__getattribute__(self, "_target")
+            if target.__dict__.get("_expired_guard"):
+                raise RuntimeError(f"Simulated MissingGreenlet accessing .{name} after rollback")
+            return getattr(target, name)
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            target = object.__getattribute__(self, "_target")
+            if target.__dict__.get("_expired_guard"):
+                raise RuntimeError(f"Simulated MissingGreenlet setting .{name} after rollback")
+            setattr(target, name, value)
+
+    db = _ExpiringSession()
+    doc, ver, job = _seed_doc_with_file(db, tmp_path, code="IIT-ROLLBACK-01")
+    db.expired_targets.extend([doc, ver])
+
+    # Replace stored doc/ver with strict attribute guards on initial lookup
+    db.documents[doc.id] = _StrictAttrGuard(doc)  # type: ignore[assignment]
+    db.versions[ver.id] = _StrictAttrGuard(ver)  # type: ignore[assignment]
+
+    async def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("Simulated embedding provider failure")
+
+    monkeypatch.setattr("app.services.embedding_service.index_version_chunks", _boom)
+
+    res = await sync_svc.process_and_index_document(doc.id, db, storage_root=tmp_path)
+    assert res.job_status == SyncJobStatusEnum.FAILED.value
+    assert res.index_status == IndexStatusEnum.FAILED.value
+    assert res.document_code == "IIT-ROLLBACK-01"
+    assert job.status == SyncJobStatusEnum.FAILED.value
+    assert job.retry_count == 1
+    assert any(lg.level == "ERROR" for lg in db.sync_logs if lg.job_id == job.id)
+
+
+@pytest.mark.asyncio
+async def test_deleted_document_response_hides_stale_chunks_and_seeder_isolates_invalid_file(
+    tmp_path: Path,
+):
+    """Deleted documents return total_chunks=None/indexed_at=None; seeder isolates bad files."""
+    doc = CorpusDocument(
+        id=uuid.uuid4(),
+        code="IIT-DEL-RESP",
+        title="Deleted Doc",
+        school="iit",
+        category="curriculum",
+        status="DELETED",
+        created_by=ADMIN_ID,
+    )
+    old_job = DocumentSyncJob(
+        id=uuid.uuid4(),
+        version_id=uuid.uuid4(),
+        action_type="INGEST",
+        pipeline_stage="COMPLETED",
+        status="SYNCED",
+        total_chunks=7,
+        completed_at=datetime.now(UTC),
+    )
+    resp = _build_document_response(doc, latest_job=old_job)
+    assert resp.total_chunks is None
+    assert resp.indexed_at is None
+
+    # Corpus seeder with 1 invalid 0-byte file in IIT + 1 valid file in ISB -> ISB still succeeds
+    corpus_root = tmp_path / "corpus"
+    storage_root = tmp_path / "storage"
+    (corpus_root / "iit").mkdir(parents=True)
+    (corpus_root / "iit" / "empty_broken.md").write_bytes(b"")
+    (corpus_root / "isb").mkdir(parents=True)
+    (corpus_root / "isb" / "valid_isb.md").write_text(
+        "# ISB Valid Guide\n\nProgrammes ISB Sfax.\n", encoding="utf-8"
+    )
+
+    db = InMemoryPipelineSession()
+    actor = CurrentActor(account_id=str(ADMIN_ID), role="admin")
+    summary = await corpus_svc.seed_and_index_official_corpus(
+        db, corpus_root=corpus_root, actor=actor, storage_root=storage_root
+    )
+    assert summary.documents_discovered == 2
+    assert summary.documents_indexed == 1
+    assert summary.documents_failed == 1
+    assert len(summary.errors) == 1
+
