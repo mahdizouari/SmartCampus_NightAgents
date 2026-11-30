@@ -94,7 +94,15 @@ class Settings(BaseSettings):
     EMBEDDING_TIMEOUT_SECONDS: float = 30.0
     EMBEDDING_FALLBACK_TO_MOCK: bool = True
     RERANKER_MODEL: str = "BAAI/bge-reranker-v2-m3"
+    RERANKER_ENABLED: bool = False
+    RERANKER_BASE_URL: str = ""
+    RERANKER_API_KEY: str = ""
+    RERANKER_TIMEOUT_SECONDS: float = 15.0
     RAG_MIN_RELEVANCE_SCORE: float = 0.25
+    RAG_STRONG_RELEVANCE_SCORE: float = 0.55
+    RAG_DENSE_WEIGHT: float = 0.55
+    RAG_LEXICAL_WEIGHT: float = 0.45
+    RAG_RRF_K: int = 60
 
     # Speech-to-Text / Whisper Audio Transcription (Bonus-3: Voice Notes)
     WHISPER_PROVIDER: str = "openai_compatible"  # openai_compatible | local | mock
