@@ -759,9 +759,14 @@ def chunk_pages(
             current_blocks = []
 
     for blk in normalized_blocks:
-        # Heading transition: flush previous chunk if it already has body content
+        # Heading transition: flush if current chunk has body content OR adding
+        # this heading would exceed budget (e.g. many consecutive headings without body).
         if blk.kind == "heading":
-            if _has_body(current_blocks):
+            heading_budget = _body_budget_for(current_section or blk.section_title)
+            if _has_body(current_blocks) or (
+                current_blocks
+                and count_tokens(_blocks_text([*current_blocks, blk])) > heading_budget
+            ):
                 _flush_current()
             current_section = blk.section_title
             current_blocks.append(blk)
@@ -774,18 +779,36 @@ def chunk_pages(
         candidate_text = _blocks_text([*current_blocks, blk])
         candidate_tokens = count_tokens(candidate_text)
 
-        if _has_body(current_blocks) and candidate_tokens > budget:
-            # Flush current chunk and compute intra-section overlap
-            finished_blocks = list(current_blocks)
-            _flush_current()
+        if current_blocks and candidate_tokens > budget:
+            if _has_body(current_blocks):
+                # Flush current chunk and compute intra-section overlap
+                finished_blocks = list(current_blocks)
+                _flush_current()
 
-            # Do not inject prose overlap right before a continuation table
-            if blk.kind != "table" and cfg.chunk_overlap > 0:
-                max_overlap = min(cfg.chunk_overlap, max(0, budget - count_tokens(blk.text) - 4))
-                overlap_blocks = _extract_overlap_tail(finished_blocks, max_overlap, count_tokens)
-                current_blocks = [*overlap_blocks, blk]
+                # Do not inject prose overlap right before a continuation table
+                if blk.kind != "table" and cfg.chunk_overlap > 0:
+                    max_overlap = min(
+                        cfg.chunk_overlap, max(0, budget - count_tokens(blk.text) - 4)
+                    )
+                    overlap_blocks = _extract_overlap_tail(
+                        finished_blocks, max_overlap, count_tokens
+                    )
+                    current_blocks = [*overlap_blocks, blk]
+                else:
+                    current_blocks = [blk]
+            elif len(current_blocks) > 1:
+                # Multiple consecutive headings accumulated before a body block:
+                # flush earlier headings and keep the last heading with its body if it fits.
+                last_heading = current_blocks[-1]
+                earlier_headings = current_blocks[:-1]
+                assembled_chunks.append((earlier_headings[-1].section_title, earlier_headings))
+                if count_tokens(_blocks_text([last_heading, blk])) <= budget:
+                    current_blocks = [last_heading, blk]
+                else:
+                    assembled_chunks.append((last_heading.section_title, [last_heading]))
+                    current_blocks = [blk]
             else:
-                current_blocks = [blk]
+                current_blocks.append(blk)
         else:
             current_blocks.append(blk)
 

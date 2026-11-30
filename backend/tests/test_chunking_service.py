@@ -314,3 +314,31 @@ def test_custom_token_estimator_and_disabled_header():
     assert len(chunks) == 1
     assert chunks[0].context_header == ""
     assert chunks[0].token_count == 10
+
+
+def test_consecutive_headings_without_body_stay_bounded():
+    """Back-to-back headings without body paragraphs must never produce an unbounded chunk."""
+    headings = [f"#### Partenaire Entrepreneurial Numéro {i} — Startup IIT" for i in range(1, 120)]
+    md = (
+        "# Nos étudiants entrepreneurs\n\n"
+        + "\n\n".join(headings)
+        + "\n\nUn paragraphe final décrivant l'accompagnement entrepreneurial à l'IIT."
+    )
+
+    cfg = ChunkingConfig(chunk_size=180, chunk_overlap=25)
+    chunks = chunk_text(
+        md,
+        school_code="iit",
+        document_title="Nos étudiants entrepreneurs",
+        config=cfg,
+    )
+
+    assert len(chunks) >= 5
+    for ch in chunks:
+        assert ch.token_count <= cfg.chunk_size + 15, (
+            f"Chunk {ch.chunk_index} exceeded budget: {ch.token_count} > {cfg.chunk_size}"
+        )
+    # Final body paragraph must still be preserved with its immediately preceding heading
+    assert "accompagnement entrepreneurial" in chunks[-1].content
+    assert "Numéro 119" in chunks[-1].content
+
