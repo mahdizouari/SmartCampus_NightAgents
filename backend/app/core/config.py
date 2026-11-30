@@ -111,6 +111,10 @@ class Settings(BaseSettings):
     STORAGE_BUCKET_CANDIDATES: str = "candidates"
     MAX_DOCUMENT_FILE_SIZE_BYTES: int = 25 * 1024 * 1024  # 25 MB
 
+    # Automated Background Document Ingestion & Indexing (SA-57)
+    AUTO_INDEX_DOCUMENTS_IN_BACKGROUND: bool = True
+    AUTO_SEED_CORPUS_ON_STARTUP: bool = False
+
     @property
     def effective_storage_root(self) -> Path:
         """Returns the absolute root directory for local object storage (SA-50)."""
