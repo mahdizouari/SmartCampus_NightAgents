@@ -35,6 +35,7 @@ from pypdf.errors import EmptyFileError, PdfReadError
 logger = logging.getLogger(__name__)
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+MAX_DOCX_XML_SIZE_BYTES = 20 * 1024 * 1024  # 20 MB safe uncompressed XML cap
 
 # Control chars to strip (keeps \n and \t)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]")
@@ -57,6 +58,7 @@ _SECTION_KEYWORD_RE = re.compile(
     r"Prérequis|Objectifs|Débouchés|Présentation)\b.{0,90}$",
     re.IGNORECASE,
 )
+_YAML_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n.*?\r?\n---\s*(?:\r?\n|$)", re.DOTALL)
 
 _EXT_TO_MIME: dict[str, str] = {
     ".pdf": "application/pdf",
@@ -151,6 +153,8 @@ def _detect_headings(text: str, *, is_markdown: bool = False) -> list[str]:
 
     def _add(title: str) -> None:
         clean_title = title.strip()
+        if is_markdown:
+            clean_title = re.sub(r"^\*{1,3}(.+?)\*{1,3}$", r"\1", clean_title).strip()
         if clean_title and clean_title not in seen:
             seen.add(clean_title)
             headings.append(clean_title)
@@ -369,6 +373,17 @@ def _extract_docx_pages(raw_bytes: bytes) -> list[ExtractedPage]:
                     "Invalid DOCX archive: missing word/document.xml.",
                     reason="CORRUPTED_DOCX",
                 )
+            info = zf.getinfo("word/document.xml")
+            if info.file_size > MAX_DOCX_XML_SIZE_BYTES:
+                raise DocumentExtractionError(
+                    f"DOCX document.xml exceeds maximum safe uncompressed size of "
+                    f"{MAX_DOCX_XML_SIZE_BYTES // (1024 * 1024)}MB ({info.file_size} bytes).",
+                    reason="DOCX_TOO_LARGE",
+                    details={
+                        "uncompressed_bytes": info.file_size,
+                        "max_allowed_bytes": MAX_DOCX_XML_SIZE_BYTES,
+                    },
+                )
             xml_bytes = zf.read("word/document.xml")
     except DocumentExtractionError:
         raise
@@ -460,6 +475,8 @@ def _extract_text_or_markdown_pages(
 ) -> list[ExtractedPage]:
     """Extract normalized text and headings from Markdown or plain-text files."""
     decoded = _decode_text_bytes(raw_bytes)
+    if is_markdown:
+        decoded = _YAML_FRONTMATTER_RE.sub("", decoded, count=1)
     # Split on explicit form-feed page breaks if present
     raw_sections = decoded.split("\f") if "\f" in decoded else [decoded]
 

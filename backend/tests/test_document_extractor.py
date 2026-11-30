@@ -319,6 +319,70 @@ def test_extract_json_faq_corpus_and_invalid_json():
     assert exc_info.value.reason == "INVALID_JSON"
 
 
+def test_extract_docx_zip_bomb_raises_docx_too_large(monkeypatch: pytest.MonkeyPatch):
+    """DOCX with document.xml exceeding MAX_DOCX_XML_SIZE_BYTES raises DOCX_TOO_LARGE."""
+    monkeypatch.setattr(
+        "app.services.document_extractor_service.MAX_DOCX_XML_SIZE_BYTES", 50
+    )
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>A" * 100 + "</w:t></w:r></w:p></w:body></w:document>"
+    )
+    docx_bytes = _build_docx_bytes(doc_xml)
+    with pytest.raises(DocumentExtractionError) as exc_info:
+        extract_document_pages(docx_bytes, DOCX_MIME, "oversized.docx")
+    assert exc_info.value.reason == "DOCX_TOO_LARGE"
+
+
+def test_extract_markdown_strips_yaml_frontmatter_and_bold_headings():
+    """Leading YAML frontmatter is stripped and surrounding bold stars are removed from headings."""
+    md_with_frontmatter = (
+        b"---\n"
+        b"code: IIT-TEST\n"
+        b"sha256: 1234567890abcdef1234567890abcdef\n"
+        b"---\n\n"
+        b"# Titre Principal\n\n"
+        b"### **Institut International de Technologie**\n\n"
+        b"Contenu officiel du document."
+    )
+
+    pages = extract_document_pages(md_with_frontmatter, "text/markdown", "test.md")
+    assert len(pages) == 1
+    page = pages[0]
+    # Frontmatter must not be in page.text
+    assert "code: IIT-TEST" not in page.text
+    assert "sha256: 1234567890abcdef" not in page.text
+    assert "---" not in page.text
+    # sha256 should not be detected as a heading
+    assert not any("sha256" in h for h in page.detected_headings)
+    # Headings should be clean and bold stripped
+    assert page.detected_headings == [
+        "Titre Principal",
+        "Institut International de Technologie",
+    ]
+
+
+def test_extract_real_corpus_markdown_file():
+    """Real iit.tn markdown files have frontmatter cleanly stripped without sha256 heading."""
+    from pathlib import Path
+
+    corpus_file = Path("data/corpus/iit/a-propos.md")
+    if not corpus_file.exists():
+        pytest.skip("Corpus directory not available in this test environment")
+
+    raw_bytes = corpus_file.read_bytes()
+    pages = extract_document_pages(raw_bytes, "text/markdown", "a-propos.md")
+    assert len(pages) == 1
+    page = pages[0]
+
+    assert "IIT-WEB-A-PROPOS" not in page.text
+    assert not any("sha256" in h.lower() for h in page.detected_headings)
+    assert not any("code:" in h.lower() for h in page.detected_headings)
+    assert "Institut International de Technologie" in page.detected_headings
+
+
+
 def test_extract_unsupported_format_raises_error():
     """Unrecognized MIME types or extensions raise DocumentExtractionError."""
     with pytest.raises(DocumentExtractionError) as exc_info:
