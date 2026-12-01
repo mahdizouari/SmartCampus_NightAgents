@@ -70,7 +70,17 @@ def test_rag_dataset_schema_and_types():
         assert isinstance(entry["gold_keywords"], list) and len(entry["gold_keywords"]) >= 1
         assert all(isinstance(kw, str) and kw.strip() for kw in entry["gold_keywords"])
 
-        if not entry["is_out_of_corpus_trap"]:
+        if entry["is_out_of_corpus_trap"]:
+            assert entry["expected_source_doc"] is None, (
+                f"Out-of-corpus trap {entry_id} must have expected_source_doc=None"
+            )
+            assert entry["gold_document_ids"] == [], (
+                f"Out-of-corpus trap {entry_id} must have empty gold_document_ids"
+            )
+            assert entry["expected_school"] == "none", (
+                f"Out-of-corpus trap {entry_id} must have expected_school='none'"
+            )
+        else:
             assert entry["expected_source_doc"], (
                 f"In-corpus entry {entry_id} must specify expected_source_doc"
             )
@@ -118,4 +128,13 @@ def test_rag_dataset_references_align_with_corpus_and_seeded_catalog():
                 prog_code = ref.split(":", 1)[1]
                 assert prog_code in seeded_program_codes, (
                     f"{entry['id']} references unknown seeded program '{prog_code}'"
+                )
+            elif ref == "core.program_fee:2026-2027":
+                # Seeded fee schedule for ISB / general NAU programs lacking a scraped brochure
+                assert entry["expected_school"] in {"isb", "all"}, (
+                    f"{entry['id']} should use scraped iit.tn fees instead of seed placeholder"
+                )
+            else:
+                raise AssertionError(
+                    f"Unrecognized reference prefix in {entry['id']}: '{ref}'"
                 )

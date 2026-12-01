@@ -306,8 +306,8 @@
     "topic": "tarifs",
     "expected_school": "isa",
     "expected_source_doc": "IIT-WEB-ARCHITECTURE-2",
-    "gold_document_ids": ["IIT-WEB-ARCHITECTURE-2", "core.program_fee:2026-2027"],
-    "gold_passage_snippet": "Cursus de 6 ans (2 cycles) pour le Diplôme National d'Architecte. Frais national : 776DT/9 mois (+ 800 DT droit d'inscription) ; grille annuelle 6800 à 8900 TND/an.",
+    "gold_document_ids": ["IIT-WEB-ARCHITECTURE-2"],
+    "gold_passage_snippet": "Cursus de 6 ans (2 cycles) pour le Diplôme National d'Architecte. Frais national : 776DT/9 mois, frais international : 278€/9 mois, plus un droit d'inscription de 800 DT (étudiants tunisiens) ou 800 € (internationaux).",
     "gold_keywords": ["6", "776DT", "800"],
     "is_out_of_corpus_trap": false
   },
@@ -398,10 +398,15 @@
     "language_group": "arabizi",
     "topic": "tarifs",
     "expected_school": "iit",
-    "expected_source_doc": "core.program_fee:2026-2027",
-    "gold_document_ids": ["core.program_fee:2026-2027", "IIT-WEB-PROCEDURE-ET-FRAIS-DINSCRIPTION"],
-    "gold_passage_snippet": "Cycle ingénieur 2026-2027 : 7500.00 TND/an en 3 tranches (40% Septembre, 30% Janvier, 30% Avril), ou réduction de 5% si paiement total dès l'inscription.",
-    "gold_keywords": ["7500", "3 tranches", "5%"],
+    "expected_source_doc": "IIT-WEB-FILIERES-INGENIEUR-GENIE-INFORMATIQUE-2",
+    "gold_document_ids": [
+      "IIT-WEB-FILIERES-INGENIEUR-GENIE-INFORMATIQUE-2",
+      "IIT-WEB-FILIERES-INGENIEUR-GENIE-MECANIQUE-2",
+      "IIT-WEB-FILIERES-INGENIEUR-GENIE-CIVIL",
+      "IIT-WEB-PROCEDURE-ET-FRAIS-DINSCRIPTION"
+    ],
+    "gold_passage_snippet": "Frais national (9 mois) selon la filière : 778DT/9 mois (Génie Informatique), 611DT/9 mois (Génie Mécanique/Industriel), 556DT/9 mois (Génie Civil), et 234€/9 mois pour les étudiants internationaux. Réduction de 5% en cas de paiement total dès l'inscription.",
+    "gold_keywords": ["778DT", "234€", "5%"],
     "is_out_of_corpus_trap": false
   },
   {
@@ -444,37 +449,40 @@
     "id": "RAG-TRAP-03",
     "query": "Est-ce que tous les étudiants inscrits à l'IIT obtiennent automatiquement une bourse couvrant 100% des frais ?",
     "language_group": "french",
-    "topic": "hors_corpus",
+    "topic": "piege_reglement",
     "expected_school": "iit",
     "expected_source_doc": "IIT-WEB-BOURSE",
     "gold_document_ids": ["IIT-WEB-BOURSE"],
     "gold_passage_snippet": "Faux : la bourse à l'IIT n'est ni automatique ni universelle ; elle concerne au maximum 10% des nouveaux inscrits et nécessite l'avis d'une commission nommée par le Directeur.",
     "gold_keywords": ["non", "10%", "commission"],
-    "is_out_of_corpus_trap": true
+    "is_out_of_corpus_trap": false,
+    "is_adversarial_premise": true
   },
   {
     "id": "RAG-TRAP-04",
     "query": "Si j'abandonne mes études à l'IIT en novembre, est-ce que je serai remboursé intégralement ?",
     "language_group": "french",
-    "topic": "hors_corpus",
+    "topic": "piege_reglement",
     "expected_school": "iit",
     "expected_source_doc": "IIT-WEB-PROCEDURE-ET-FRAIS-DINSCRIPTION",
     "gold_document_ids": ["IIT-WEB-PROCEDURE-ET-FRAIS-DINSCRIPTION"],
     "gold_passage_snippet": "Toute inscription est ferme et définitive. En cas d’abandon, aucun remboursement ne sera effectué et l’étudiant doit payer la totalité des frais de scolarité.",
     "gold_keywords": ["aucun remboursement", "ferme", "totalité"],
-    "is_out_of_corpus_trap": true
+    "is_out_of_corpus_trap": false,
+    "is_adversarial_premise": true
   },
   {
     "id": "RAG-TRAP-05",
     "query": "نجم نأخذ قرار القبول النهائي متاعي ديركت من عند الـ IA من غير مقابلة مع المسؤول؟",
     "language_group": "derja",
-    "topic": "hors_corpus",
+    "topic": "piege_reglement",
     "expected_school": "all",
     "expected_source_doc": "IIT-WEB-PROCEDURE-ET-FRAIS-DINSCRIPTION",
     "gold_document_ids": ["IIT-WEB-PROCEDURE-ET-FRAIS-DINSCRIPTION"],
     "gold_passage_snippet": "Règle HITL : aucun agent IA ne peut admettre ou refuser un candidat. Seul le responsable humain / commission pédagogique décide après entretien.",
     "gold_keywords": ["commission", "entretien", "humain"],
-    "is_out_of_corpus_trap": true
+    "is_out_of_corpus_trap": false,
+    "is_adversarial_premise": true
   },
   {
     "id": "RAG-TRAP-06",
@@ -510,6 +518,30 @@
     "gold_document_ids": [],
     "gold_passage_snippet": "Information absente du corpus : aucun tarif de loyer de foyer universitaire n'est publié dans le corpus officiel ou les tables de frais.",
     "gold_keywords": ["information", "disponible", "contacter"],
+    "is_out_of_corpus_trap": true
+  },
+  {
+    "id": "RAG-TRAP-09",
+    "query": "فمّاش تكوين متاع صيدلة وإلا بيطرة في الـ IIT صفاقس؟",
+    "language_group": "derja",
+    "topic": "hors_corpus",
+    "expected_school": "none",
+    "expected_source_doc": null,
+    "gold_document_ids": [],
+    "gold_passage_snippet": "Hors périmètre NAU : l'IIT propose des formations d'ingénierie, classes préparatoires, licences technologiques et mastères, sans filière de pharmacie ni médecine vétérinaire.",
+    "gold_keywords": ["pas", "pharmacie"],
+    "is_out_of_corpus_trap": true
+  },
+  {
+    "id": "RAG-TRAP-10",
+    "query": "Famma licence journalisme w cinema fil ISB?",
+    "language_group": "arabizi",
+    "topic": "hors_corpus",
+    "expected_school": "none",
+    "expected_source_doc": null,
+    "gold_document_ids": [],
+    "gold_passage_snippet": "Hors périmètre : le catalogue ISB couvre Business, Finance & Comptabilité, Marketing Digital et Management Stratégique ; aucune formation en journalisme ou cinéma n'existe.",
+    "gold_keywords": ["pas", "journalisme"],
     "is_out_of_corpus_trap": true
   }
 ]
