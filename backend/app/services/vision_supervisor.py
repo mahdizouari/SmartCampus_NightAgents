@@ -1126,7 +1126,7 @@ class VisionSupervisor:
         is_greeting_only = bool(llm_mod._GREETING_ONLY_RE.match(req_payload.message.strip()))
         academic_intents = {
             "INQUIRE_PROGRAMS",
-            "RECOMMEND_PATH",
+            "TRACK_RECOMMENDATION",
             "CHECK_ELIGIBILITY",
             "GENERAL_ORIENTATION",
         }
@@ -1150,7 +1150,10 @@ class VisionSupervisor:
                 if rag_res.hits and rag_res.crag_status != "NO_MATCH":
                     base_chunks = rag_res.to_chat_context_chunks()
             except Exception as exc:
-                logger.debug("Automatic SA-61 RAG retrieval skipped/failed: %s", exc)
+                logger.warning("Automatic SA-61 RAG retrieval skipped/failed: %s", exc)
+
+        if base_chunks:
+            _, base_chunks = llm_mod._select_and_format_rag_chunks(base_chunks, max_tokens=1500)
 
         citations_models = llm_mod._build_citations(base_chunks or None)
         citations_dicts = [c.model_dump() for c in citations_models]

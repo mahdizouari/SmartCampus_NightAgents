@@ -76,28 +76,50 @@ def test_format_rag_context_for_prompt_markers_and_reexport():
 
 
 def test_format_rag_context_respects_strict_token_budget():
-    long_sentence = " ".join(["formation"] * 400)  # ~400 words / ~1000+ estimated tokens
+    short_words = " ".join(["un", "de", "en", "et", "le"] * 80)  # 400 short words
     chunks = [
         {
             "source_document": f"Doc_{i}.pdf",
             "page": i,
             "school": "iit",
-            "content": long_sentence,
+            "content": short_words,
         }
         for i in range(1, 6)
     ]
 
     formatted = format_rag_context_for_prompt(chunks, max_tokens=1500)
     assert formatted
-    assert _estimate_token_count(formatted) <= 1550
-    # Ensure all 5 huge chunks were NOT crammed in without truncation
+    assert _estimate_token_count(formatted) <= 1500
     assert "[Source 5:" not in formatted
 
     # Tiny budget truncates cleanly without exceeding limit
     small = format_rag_context_for_prompt(chunks, max_tokens=120)
+    assert _estimate_token_count(small) <= 120
     assert "[Source 1: Doc_1.pdf, p.1 – École: IIT]" in small
     assert small.endswith("...")
     assert "[Source 2:" not in small
+
+
+def test_format_rag_context_sequential_numbering_skips_empty_chunks():
+    chunks = [
+        {"source_document": "Empty.pdf", "page": 1, "school": "iit", "content": "   "},
+        {"source_document": "Valid.pdf", "page": 2, "school": "iit", "content": "Contenu valide."},
+    ]
+    formatted = format_rag_context_for_prompt(chunks, max_tokens=1500)
+    assert "[Source 1: Valid.pdf, p.2 – École: IIT]" in formatted
+    assert "[Source 2:" not in formatted
+
+
+def test_build_messages_injects_guardrail_when_all_chunks_are_empty():
+    payload = ChatMessageRequest(
+        message="Quels sont les frais de l'IIT ?",
+        context_chunks=[{"source_document": "Empty.pdf", "content": "   "}],
+    )
+    messages = _build_messages(payload, "fr", "French", "INQUIRE_PROGRAMS")
+    system_prompt = messages[0]["content"]
+
+    assert "Aucun extrait spécifique fourni pour ce tour" in system_prompt
+    assert "CONSIGNE DE CITATION OBLIGATOIRE" not in system_prompt
 
 
 def test_format_rag_context_handles_empty_inputs():
@@ -218,3 +240,52 @@ async def test_generate_chat_reply_skips_sa61_when_chunks_provided_or_greeting()
         )
         mock_search.assert_not_called()
         assert res2.citations == []
+
+
+@pytest.mark.asyncio
+async def test_generate_chat_reply_triggers_sa61_on_track_recommendation_and_caps_citations():
+    huge_text = " ".join(["programme"] * 500)
+    hits = [
+        _make_sample_hit(
+            source_document=f"Doc_{i}.pdf",
+            snippet=huge_text,
+        )
+        for i in range(1, 6)
+    ]
+    mock_rag_response = HybridSearchResponse(
+        query="J'hésite entre GLID et SDIA à l'IIT, quelle filière me recommandes-tu ?",
+        normalized_query="j hesite entre glid et sdia a l iit quelle filiere me recommandes tu",
+        campus_scope="IIT",
+        total_candidates=5,
+        dense_candidates=5,
+        lexical_candidates=5,
+        hits=hits,
+        crag_status="GROUNDED",
+        has_grounding=True,
+        dense_weight=0.6,
+        lexical_weight=0.4,
+        rrf_k=60,
+    )
+    mock_db = MagicMock()
+    payload = ChatMessageRequest(
+        message="J'hésite entre GLID et SDIA à l'IIT, quelle filière me recommandes-tu ?",
+        campus_scope="IIT",
+    )
+
+    with (
+        patch("app.core.config.settings.LLM_PROVIDER", "mock"),
+        patch(
+            "app.services.rag_retrieval_service.search_knowledge_base",
+            new=AsyncMock(return_value=mock_rag_response),
+        ) as mock_search,
+    ):
+        response = await generate_chat_reply(
+            payload,
+            session_id="test-sa62-track-rec",
+            db=mock_db,
+        )
+
+    mock_search.assert_awaited_once()
+    assert response.intent == "TRACK_RECOMMENDATION"
+    # Budget 1500 tokens caps the 5 huge hits so uninjected sources do not leak into citations
+    assert 1 <= len(response.citations) < 5
