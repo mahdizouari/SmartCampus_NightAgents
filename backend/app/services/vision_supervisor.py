@@ -1119,6 +1119,42 @@ class VisionSupervisor:
         if extra_chunks:
             base_chunks.extend(extra_chunks)
 
+        # SA-62: Seamless automatic SA-61 hybrid RAG retrieval when context_chunks is empty
+        # and the student query is academic/informational.
+        intent_name = str(state.get("intent") or "GENERAL_ORIENTATION")
+        db_session: AsyncSession | None = configurable.get("db")
+        is_greeting_only = bool(llm_mod._GREETING_ONLY_RE.match(req_payload.message.strip()))
+        academic_intents = {
+            "INQUIRE_PROGRAMS",
+            "TRACK_RECOMMENDATION",
+            "CHECK_ELIGIBILITY",
+            "GENERAL_ORIENTATION",
+        }
+        if (
+            not base_chunks
+            and db_session is not None
+            and not state.get("needs_reformulation")
+            and not state.get("input_blocked")
+            and not is_greeting_only
+            and (sub_agent == "1.2_Librarian" or intent_name in academic_intents)
+        ):
+            try:
+                from app.services.rag_retrieval_service import search_knowledge_base
+
+                rag_res = await search_knowledge_base(
+                    db_session,
+                    query=req_payload.message,
+                    campus_scope=req_payload.campus_scope,
+                    top_k=5,
+                )
+                if rag_res.hits and rag_res.crag_status != "NO_MATCH":
+                    base_chunks = rag_res.to_chat_context_chunks()
+            except Exception as exc:
+                logger.warning("Automatic SA-61 RAG retrieval skipped/failed: %s", exc)
+
+        if base_chunks:
+            _, base_chunks = llm_mod._select_and_format_rag_chunks(base_chunks, max_tokens=1500)
+
         citations_models = llm_mod._build_citations(base_chunks or None)
         citations_dicts = [c.model_dump() for c in citations_models]
 
