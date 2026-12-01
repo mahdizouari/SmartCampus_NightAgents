@@ -463,6 +463,16 @@ class HybridSearchResponse(BaseModel):
         return [hit.to_chat_context_chunk() for hit in self.hits]
 
 
+def format_rag_context_for_prompt(
+    chunks: list[Any] | None,
+    max_tokens: int = 1500,
+) -> str:
+    """Delegate prompt formatting & token budgeting (SA-62) to ``llm_service``."""
+    from app.services.llm_service import format_rag_context_for_prompt as _fmt
+
+    return _fmt(chunks, max_tokens=max_tokens)
+
+
 @dataclass(frozen=True)
 class PreparedRagQuery:
     """Normalized query representation for dual-channel dense + lexical retrieval."""

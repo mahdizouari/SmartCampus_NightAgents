@@ -568,6 +568,82 @@ def classify_intent_and_subagent(
     )
 
 
+def _estimate_token_count(text: str) -> int:
+    """Conservative token estimator (~4 chars/token or word count) for prompt budgeting."""
+    if not text:
+        return 0
+    return max(len(text.split()), (len(text) + 3) // 4)
+
+
+def _format_source_marker(index: int, chunk: dict[str, Any]) -> str:
+    """Format numbered citation marker e.g. [Source 1: Brochure.pdf, p.4 – École: IIT]."""
+    source_doc = str(
+        chunk.get("source_document")
+        or chunk.get("documentTitle")
+        or chunk.get("document_code")
+        or "Corpus_NAU"
+    ).strip()
+    details: list[str] = [source_doc]
+
+    page = chunk.get("page") if chunk.get("page") is not None else chunk.get("page_number")
+    if page is not None:
+        details.append(f"p.{page}")
+
+    section = chunk.get("section") or chunk.get("section_ref")
+    if section:
+        details.append(f"§{str(section).strip()}")
+
+    school = chunk.get("school") or chunk.get("school_code")
+    header = ", ".join(details)
+    if school:
+        return f"[Source {index}: {header} – École: {str(school).upper()}]"
+    return f"[Source {index}: {header}]"
+
+
+def format_rag_context_for_prompt(
+    chunks: list[Any] | None,
+    max_tokens: int = 1500,
+) -> str:
+    """Format retrieved RAG passages with numbered citations within token budget (SA-62)."""
+    if not chunks or max_tokens <= 0:
+        return ""
+
+    blocks: list[str] = []
+    used_tokens = 0
+
+    for idx, raw_chunk in enumerate(chunks, start=1):
+        chunk = (
+            raw_chunk.to_chat_context_chunk()
+            if hasattr(raw_chunk, "to_chat_context_chunk")
+            else dict(raw_chunk)
+        )
+        body = str(chunk.get("content") or chunk.get("snippet") or "").strip()
+        if not body:
+            continue
+
+        marker = _format_source_marker(idx, chunk)
+        marker_tokens = _estimate_token_count(marker) + 2
+        remaining_tokens = max_tokens - used_tokens - marker_tokens
+        if remaining_tokens <= 12:
+            break
+
+        body_tokens = _estimate_token_count(body)
+        if body_tokens > remaining_tokens:
+            # Truncate cleanly on word boundary to stay strictly within max_tokens
+            max_chars = max(40, remaining_tokens * 4 - 3)
+            truncated = body[:max_chars].rsplit(" ", 1)[0].strip()
+            body = f"{truncated or body[:max_chars]}..."
+            block = f"{marker}\n{body}"
+            blocks.append(block)
+            break
+
+        block = f"{marker}\n{body}"
+        blocks.append(block)
+        used_tokens += _estimate_token_count(block)
+
+    return "\n\n".join(blocks)
+
+
 def _build_citations(context_chunks: list[dict[str, Any]] | None) -> list[ChatCitation]:
     if not context_chunks:
         return []
@@ -708,12 +784,18 @@ def _build_messages(
             "rappelle uniquement les vraies écoles NAU (IIT, ISB, ISA).\n"
         )
     if payload.context_chunks:
-        formatted_chunks = "\n".join(
-            f"- [{c.get('source_document', 'Corpus_NAU')}] "
-            f"{c.get('content') or c.get('snippet', '')}"
-            for c in payload.context_chunks
+        formatted_chunks = format_rag_context_for_prompt(
+            payload.context_chunks,
+            max_tokens=1500,
         )
-        system_content += f"\n[CONTEXTE OFFICIEL RAG / CATALOGUE]\n{formatted_chunks}\n"
+        if formatted_chunks:
+            system_content += (
+                "\n[CONTEXTE OFFICIEL RAG / CATALOGUE]\n"
+                "CONSIGNE DE CITATION OBLIGATOIRE : Chaque affirmation factuelle (frais, durée, "
+                "prérequis, débouchés, dates) doit citer le marqueur exact ([Source 1], "
+                "[Source 2], etc.) issu des extraits ci-dessous.\n\n"
+                f"{formatted_chunks}\n"
+            )
     else:
         system_content += (
             "\n[CONTEXTE OFFICIEL RAG / CATALOGUE]\n"
