@@ -513,6 +513,18 @@ def test_reindex_endpoint_rbac_school_scope_and_deleted_guard(
             assert not any(c.version_id == stale_ver_id for c in shared_db.chunks.values())
             assert all(c.version_id == ver1.id for c in shared_db.chunks.values())
 
+            # Archive doc -> /reindex must reject with 409 Conflict
+            arch_res = client.patch(
+                f"/api/v1/knowledge/documents/{doc.id}",
+                json={"status": "ARCHIVED"},
+                headers={"Authorization": f"Bearer {admin_tok}"},
+            )
+            assert arch_res.status_code == status.HTTP_200_OK
+
+            res_archived = client.post(url, headers={"Authorization": f"Bearer {admin_tok}"})
+            assert res_archived.status_code == status.HTTP_409_CONFLICT
+            assert "archived" in res_archived.json()["detail"].lower()
+
             # Soft-delete doc -> /reindex must reject with 409 Conflict
             del_res = client.delete(
                 f"/api/v1/knowledge/documents/{doc.id}",
@@ -524,3 +536,36 @@ def test_reindex_endpoint_rbac_school_scope_and_deleted_guard(
             assert res_deleted.status_code == status.HTTP_409_CONFLICT
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_force_reindex_after_unpublish_cancels_pending_deactivate_and_reindexes(
+    tmp_path: Path,
+):
+    """PUBLISHED -> DRAFT queues PENDING DEACTIVATE; immediate reindex cancels it & re-indexes."""
+    db = RetrievalCapablePipelineSession()
+    actor = CurrentActor(account_id=str(ADMIN_ID), role="admin")
+    doc, _, _ = _create_published_doc(db, tmp_path, code="IIT-UNPUB-REINDEX")
+
+    r1 = await sync_svc.process_and_index_document(doc.id, db, storage_root=tmp_path)
+    assert r1.index_status == IndexStatusEnum.INDEXED.value
+
+    # Unpublish (PUBLISHED -> DRAFT) -> deactivates chunks & enqueues PENDING DEACTIVATE
+    _, _, deactivate_job = await sync_svc.record_document_metadata_change(
+        db, doc=doc, payload=DocumentUpdate(is_published=False), actor=actor
+    )
+    assert deactivate_job is not None
+    assert deactivate_job.action_type == "DEACTIVATE"
+    assert deactivate_job.status == SyncJobStatusEnum.PENDING.value
+
+    # Immediately call reindex_document_atomically (force_reindex=True, job_id=None)
+    r_reindex = await sync_svc.reindex_document_atomically(
+        doc.id, db, actor=actor, storage_root=tmp_path
+    )
+    assert r_reindex.action_type == "REINDEX"
+    assert r_reindex.job_status == SyncJobStatusEnum.SYNCED.value
+    assert r_reindex.index_status == IndexStatusEnum.INDEXED.value
+    assert r_reindex.chunks_indexed >= 1
+    assert deactivate_job.status == SyncJobStatusEnum.CANCELLED.value
+    assert any(c.is_active for c in db.chunks.values() if c.document_id == doc.id)
+

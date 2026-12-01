@@ -2381,12 +2381,28 @@ async def process_and_index_document(
                     for j in all_jobs
                     if j.version_id == target_version.id
                     and j.status == SyncJobStatusEnum.PENDING.value
+                    and (
+                        not force_reindex
+                        or j.action_type
+                        in (SyncActionTypeEnum.INGEST.value, SyncActionTypeEnum.REINDEX.value)
+                    )
                 ),
                 None,
             )
         else:
-            # Prefer the newest PENDING job across versions (e.g. newly staged v2 REINDEX)
-            pending_jobs = [j for j in all_jobs if j.status == SyncJobStatusEnum.PENDING.value]
+            # Prefer the newest PENDING job across versions (e.g. newly staged v2 REINDEX).
+            # When force_reindex=True, ignore queued DEACTIVATE/PURGE jobs so enqueue_sync_job
+            # cancels the conflicting job cleanly and executes the requested REINDEX.
+            pending_jobs = [
+                j
+                for j in all_jobs
+                if j.status == SyncJobStatusEnum.PENDING.value
+                and (
+                    not force_reindex
+                    or j.action_type
+                    in (SyncActionTypeEnum.INGEST.value, SyncActionTypeEnum.REINDEX.value)
+                )
+            ]
             if pending_jobs:
                 pending_jobs.sort(
                     key=lambda j: (
@@ -2944,9 +2960,9 @@ async def reindex_document_atomically(
 ) -> DocumentIndexingResult:
     """Atomically re-index a document, replacing old chunks in a single DB transaction (SA-58).
 
-    Enforces school-scope isolation when ``actor`` is provided, rejects ``DELETED`` documents
-    with ``409 Conflict``, and guarantees that superseded chunks are replaced/purged atomically
-    (or preserved untouched on rollback if extraction/chunking/embedding fails).
+    Enforces school-scope isolation when ``actor`` is provided, rejects ``DELETED`` and
+    ``ARCHIVED`` documents with ``409 Conflict``, and guarantees that superseded chunks are
+    replaced/purged atomically (or preserved untouched on rollback if indexing fails).
     """
     doc_res = await db.execute(select(CorpusDocument).where(CorpusDocument.id == document_id))
     doc = doc_res.scalar_one_or_none()
@@ -2959,7 +2975,15 @@ async def reindex_document_atomically(
     if actor is not None:
         enforce_document_school_scope(actor, doc.school)
 
-    if doc.status == DocumentStatusEnum.DELETED.value:
+    if doc.status in (DocumentStatusEnum.DELETED.value, DocumentStatusEnum.ARCHIVED.value):
+        if doc.status == DocumentStatusEnum.ARCHIVED.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Cannot re-index archived document '{doc.code}'. "
+                    "Restore or publish the document before re-indexing."
+                ),
+            )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Cannot re-index deleted document '{doc.code}'.",
