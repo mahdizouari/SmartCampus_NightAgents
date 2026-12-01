@@ -370,11 +370,26 @@ class DocumentIndexingResult(BaseModel):
     chunks_indexed: int = 0
     total_tokens: int = 0
     previous_chunks_deactivated: int = 0
+    previous_chunks_purged: int = 0
     embedding_model: str | None = None
     embedding_provider: str | None = None
     indexed_at: datetime | None = None
     duration_ms: int | None = None
     error_message: str | None = None
+
+
+class DocumentCleanupResult(BaseModel):
+    """Outcome of cascade vector deactivation or purge for an archived/deleted document (SA-58)."""
+
+    document_id: UUID
+    document_code: str
+    document_status: str
+    purge: bool = False
+    chunks_deactivated: int = 0
+    chunks_purged: int = 0
+    pending_jobs_cancelled: int = 0
+    sync_job_id: UUID | None = None
+    cleaned_at: datetime
 
 
 class BatchSyncProcessingSummary(BaseModel):

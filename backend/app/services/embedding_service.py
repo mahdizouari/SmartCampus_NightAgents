@@ -77,6 +77,7 @@ class IndexedChunkResult(BaseModel):
     chunks_indexed: int
     total_tokens: int
     previous_chunks_deactivated: int = 0
+    previous_chunks_purged: int = 0
     chunk_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
@@ -341,14 +342,16 @@ async def index_version_chunks(
     embedding_model: str | None = None,
     activate: bool = True,
     replace_existing: bool = True,
+    purge_previous_chunks: bool = False,
     commit: bool = True,
 ) -> IndexedChunkResult:
     """Embed semantic chunks and persist them into ``knowledge.chunks`` with pgvector metadata.
 
     Accepts ``ChunkInput``, ``SA-53`` ``DocumentChunk`` dataclasses, or dict payloads directly.
-    Supports ``commit=False`` so downstream ingestion pipelines (``SA-57``) can compose chunk
-    indexing with ``document_sync_service.promote_document_version(..., commit=False)`` inside
-    a single atomic PostgreSQL transaction.
+    Supports ``commit=False`` so downstream ingestion pipelines (``SA-57`` / ``SA-58``) can
+    compose chunk indexing with version promotion inside a single atomic PostgreSQL transaction.
+    When ``purge_previous_chunks=True``, superseded prior-version chunks for the same document
+    are atomically deleted inside the same transaction so zero orphan vectors remain.
     """
     if not chunks:
         raise ValueError("Cannot index an empty chunk list for a document version.")
@@ -377,7 +380,16 @@ async def index_version_chunks(
         )
 
     previous_deactivated = 0
-    if activate:
+    previous_purged = 0
+    if purge_previous_chunks:
+        purge_res = await db.execute(
+            delete(KnowledgeChunk).where(
+                KnowledgeChunk.document_id == document.id,
+                KnowledgeChunk.version_id != version.id,
+            )
+        )
+        previous_purged = max(0, int(getattr(purge_res, "rowcount", 0) or 0))
+    elif activate:
         deact_res = await db.execute(
             update(KnowledgeChunk)
             .where(
@@ -442,6 +454,7 @@ async def index_version_chunks(
         chunks_indexed=len(chunk_ids),
         total_tokens=total_tokens,
         previous_chunks_deactivated=previous_deactivated,
+        previous_chunks_purged=previous_purged,
         chunk_ids=chunk_ids,
     )
 

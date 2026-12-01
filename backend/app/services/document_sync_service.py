@@ -52,6 +52,7 @@ from app.schemas.knowledge import (
     ChangeTypeEnum,
     ContentDiffSummary,
     CrossDocumentHashMatch,
+    DocumentCleanupResult,
     DocumentIndexingResult,
     DocumentStatusEnum,
     DocumentSyncJobListResponse,
@@ -1775,9 +1776,9 @@ async def record_document_metadata_change(
                 },
             )
     elif doc.current_version_id is not None:
-        if previous_status == DocumentStatusEnum.PUBLISHED.value and doc.status in (
-            DocumentStatusEnum.DRAFT.value,
-            DocumentStatusEnum.ARCHIVED.value,
+        if doc.status == DocumentStatusEnum.ARCHIVED.value or (
+            previous_status == DocumentStatusEnum.PUBLISHED.value
+            and doc.status == DocumentStatusEnum.DRAFT.value
         ):
             await db.execute(
                 update(KnowledgeChunk)
@@ -1864,13 +1865,19 @@ async def record_document_deletion(
     doc.status = DocumentStatusEnum.DELETED.value
     doc.updated_at = datetime.now(UTC)
 
-    # Immediate vector & version deactivation (SA-14 §6.3)
-    deact_chunks_res = await db.execute(
-        update(KnowledgeChunk)
-        .where(KnowledgeChunk.document_id == doc.id)
-        .values(is_active=False)
-    )
-    deactivated_chunks = _safe_rowcount(deact_chunks_res)
+    # Immediate vector & version cleanup (SA-14 §6.3 / SA-58)
+    if purge_storage:
+        del_chunks_res = await db.execute(
+            delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id)
+        )
+        deactivated_chunks = _safe_rowcount(del_chunks_res)
+    else:
+        deact_chunks_res = await db.execute(
+            update(KnowledgeChunk)
+            .where(KnowledgeChunk.document_id == doc.id)
+            .values(is_active=False)
+        )
+        deactivated_chunks = _safe_rowcount(deact_chunks_res)
 
     await db.execute(
         update(CorpusDocumentVersion)
@@ -2259,6 +2266,7 @@ async def process_and_index_document(
     job_id: uuid.UUID | None = None,
     version_id: uuid.UUID | None = None,
     force_reindex: bool = False,
+    purge_superseded_chunks: bool = True,
     storage_root: Path | None = None,
     chunk_config: chunk_svc.ChunkingConfig | None = None,
     embedding_model: str | None = None,
@@ -2373,12 +2381,28 @@ async def process_and_index_document(
                     for j in all_jobs
                     if j.version_id == target_version.id
                     and j.status == SyncJobStatusEnum.PENDING.value
+                    and (
+                        not force_reindex
+                        or j.action_type
+                        in (SyncActionTypeEnum.INGEST.value, SyncActionTypeEnum.REINDEX.value)
+                    )
                 ),
                 None,
             )
         else:
-            # Prefer the newest PENDING job across versions (e.g. newly staged v2 REINDEX)
-            pending_jobs = [j for j in all_jobs if j.status == SyncJobStatusEnum.PENDING.value]
+            # Prefer the newest PENDING job across versions (e.g. newly staged v2 REINDEX).
+            # When force_reindex=True, ignore queued DEACTIVATE/PURGE jobs so enqueue_sync_job
+            # cancels the conflicting job cleanly and executes the requested REINDEX.
+            pending_jobs = [
+                j
+                for j in all_jobs
+                if j.status == SyncJobStatusEnum.PENDING.value
+                and (
+                    not force_reindex
+                    or j.action_type
+                    in (SyncActionTypeEnum.INGEST.value, SyncActionTypeEnum.REINDEX.value)
+                )
+            ]
             if pending_jobs:
                 pending_jobs.sort(
                     key=lambda j: (
@@ -2632,6 +2656,7 @@ async def process_and_index_document(
             embedding_model=embedding_model or target_job.embedding_model,
             activate=should_activate,
             replace_existing=True,
+            purge_previous_chunks=purge_superseded_chunks,
             commit=False,
         )
 
@@ -2684,6 +2709,7 @@ async def process_and_index_document(
                 "chunks_indexed": indexed_res.chunks_indexed,
                 "total_tokens": indexed_res.total_tokens,
                 "previous_chunks_deactivated": indexed_res.previous_chunks_deactivated,
+                "previous_chunks_purged": indexed_res.previous_chunks_purged,
                 "embedding_model": indexed_res.embedding_model,
                 "embedding_provider": indexed_res.embedding_provider,
                 "duration_ms": duration_ms,
@@ -2723,6 +2749,7 @@ async def process_and_index_document(
             chunks_indexed=indexed_res.chunks_indexed,
             total_tokens=indexed_res.total_tokens,
             previous_chunks_deactivated=indexed_res.previous_chunks_deactivated,
+            previous_chunks_purged=indexed_res.previous_chunks_purged,
             embedding_model=indexed_res.embedding_model,
             embedding_provider=indexed_res.embedding_provider,
             indexed_at=completed_at,
@@ -2913,3 +2940,198 @@ async def run_background_document_indexing(
             exc,
         )
         return None
+
+
+# ---------------------------------------------------------------------------
+# 7. Atomic Re-Indexing & Cascade Vector Cleanup Handlers (SA-58)
+# ---------------------------------------------------------------------------
+
+
+async def reindex_document_atomically(
+    document_id: uuid.UUID,
+    db: AsyncSession,
+    *,
+    actor: CurrentActor | None = None,
+    version_id: uuid.UUID | None = None,
+    purge_superseded_chunks: bool = True,
+    storage_root: Path | None = None,
+    chunk_config: chunk_svc.ChunkingConfig | None = None,
+    embedding_model: str | None = None,
+) -> DocumentIndexingResult:
+    """Atomically re-index a document, replacing old chunks in a single DB transaction (SA-58).
+
+    Enforces school-scope isolation when ``actor`` is provided, rejects ``DELETED`` and
+    ``ARCHIVED`` documents with ``409 Conflict``, and guarantees that superseded chunks are
+    replaced/purged atomically (or preserved untouched on rollback if indexing fails).
+    """
+    doc_res = await db.execute(select(CorpusDocument).where(CorpusDocument.id == document_id))
+    doc = doc_res.scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        )
+
+    if actor is not None:
+        enforce_document_school_scope(actor, doc.school)
+
+    if doc.status in (DocumentStatusEnum.DELETED.value, DocumentStatusEnum.ARCHIVED.value):
+        if doc.status == DocumentStatusEnum.ARCHIVED.value:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Cannot re-index archived document '{doc.code}'. "
+                    "Restore or publish the document before re-indexing."
+                ),
+            )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot re-index deleted document '{doc.code}'.",
+        )
+
+    return await process_and_index_document(
+        document_id,
+        db,
+        version_id=version_id,
+        force_reindex=True,
+        purge_superseded_chunks=purge_superseded_chunks,
+        storage_root=storage_root,
+        chunk_config=chunk_config,
+        embedding_model=embedding_model,
+    )
+
+
+async def cleanup_document_vectors(
+    document_id: uuid.UUID,
+    db: AsyncSession,
+    *,
+    purge: bool = False,
+    reason: str | None = None,
+    actor: CurrentActor | None = None,
+    storage_root: Path | None = None,
+) -> DocumentCleanupResult:
+    """Cascade vector cleanup for archived, unpublished, or deleted documents (SA-58).
+
+    Guarantees SA-61 hybrid retrieval and SA-54 dense search immediately stop returning
+    stale chunks:
+    - Cancels all pending ``INGEST``/``REINDEX`` jobs on the document.
+    - When ``purge=True``, physically deletes all ``knowledge.chunks`` rows for the document
+      (and removes stored files when the document is ``DELETED``).
+    - When ``purge=False``, immediately sets ``knowledge.chunks.is_active = FALSE``.
+    - Records a ``SYNCED`` ``DEACTIVATE``/``PURGE`` sync job, diagnostic log, and audit entry.
+    """
+    doc_res = await db.execute(select(CorpusDocument).where(CorpusDocument.id == document_id))
+    doc = doc_res.scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found.",
+        )
+
+    if actor is not None:
+        enforce_document_school_scope(actor, doc.school)
+
+    versions = await _fetch_document_versions(db, doc.id)
+    storage_paths_to_purge = [v.file_path_storage for v in versions if v.file_path_storage]
+
+    cancelled = await cancel_superseded_pending_jobs(
+        db,
+        document_id=doc.id,
+        reason=reason or "Cancelled pending sync jobs during cascade vector cleanup (SA-58).",
+    )
+
+    chunks_deactivated = 0
+    chunks_purged = 0
+    if purge:
+        del_res = await db.execute(
+            delete(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id)
+        )
+        chunks_purged = _safe_rowcount(del_res)
+    else:
+        deact_res = await db.execute(
+            update(KnowledgeChunk)
+            .where(
+                KnowledgeChunk.document_id == doc.id,
+                KnowledgeChunk.is_active.is_(True),
+            )
+            .values(is_active=False)
+        )
+        chunks_deactivated = _safe_rowcount(deact_res)
+
+    now = datetime.now(UTC)
+    target_version_id = doc.current_version_id or (versions[0].id if versions else None)
+    sync_job: DocumentSyncJob | None = None
+    if target_version_id is not None:
+        action = SyncActionTypeEnum.PURGE.value if purge else SyncActionTypeEnum.DEACTIVATE.value
+        sync_job = DocumentSyncJob(
+            id=uuid.uuid4(),
+            version_id=target_version_id,
+            action_type=action,
+            pipeline_stage=SyncPipelineStageEnum.COMPLETED.value,
+            status=SyncJobStatusEnum.SYNCED.value,
+            total_pages=0,
+            total_chunks=0,
+            total_tokens=0,
+            started_at=now,
+            completed_at=now,
+            duration_ms=0,
+            created_at=now,
+        )
+        db.add(sync_job)
+        await db.flush()
+        append_sync_log(
+            db,
+            job_id=sync_job.id,
+            stage=SYNC_LOG_STAGE_PGVECTOR_WRITER,
+            level=SyncLogLevelEnum.INFO.value,
+            message=(
+                f"Cascade vector cleanup completed for '{doc.code}' "
+                f"(purge={purge}, purged={chunks_purged}, deactivated={chunks_deactivated})."
+            ),
+            details={
+                "document_id": str(doc.id),
+                "document_status": doc.status,
+                "purge": purge,
+                "chunks_purged": chunks_purged,
+                "chunks_deactivated": chunks_deactivated,
+                "pending_jobs_cancelled": len(cancelled),
+                "reason": reason,
+            },
+        )
+
+    doc.updated_at = now
+    record_document_audit(
+        db,
+        actor_type=actor_type_from_role(actor.role) if actor else "SYSTEM",
+        actor_id=actor.account_id if actor else "sa58-cleanup",
+        action="knowledge.document.vectors_cleaned",
+        entity_id=doc.id,
+        reason=reason,
+        metadata={
+            "document_code": doc.code,
+            "document_status": doc.status,
+            "purge": purge,
+            "chunks_purged": chunks_purged,
+            "chunks_deactivated": chunks_deactivated,
+            "pending_jobs_cancelled": len(cancelled),
+            "sync_job_id": str(sync_job.id) if sync_job else None,
+        },
+    )
+
+    await db.commit()
+
+    if purge and doc.status == DocumentStatusEnum.DELETED.value:
+        for storage_path in storage_paths_to_purge:
+            storage_svc.delete_document_bytes(storage_path, storage_root=storage_root)
+
+    return DocumentCleanupResult(
+        document_id=doc.id,
+        document_code=doc.code,
+        document_status=doc.status,
+        purge=purge,
+        chunks_deactivated=chunks_deactivated,
+        chunks_purged=chunks_purged,
+        pending_jobs_cancelled=len(cancelled),
+        sync_job_id=sync_job.id if sync_job else None,
+        cleaned_at=now,
+    )

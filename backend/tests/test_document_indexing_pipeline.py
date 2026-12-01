@@ -167,13 +167,19 @@ class InMemoryPipelineSession:
 
         # DELETE knowledge.chunks
         if sql_lower.startswith("delete from knowledge.chunks"):
+            doc_id = next((v for k, v in params.items() if "document_id" in k), None)
+            ver_id = next((v for k, v in params.items() if "version_id" in k), None)
             removed = 0
             to_del = []
             for cid, ch in self.chunks.items():
-                if "version_id" in sql_lower and ch.version_id in params.values():
-                    to_del.append(cid)
-                elif "document_id" in sql_lower and ch.document_id in params.values():
-                    to_del.append(cid)
+                if doc_id is not None and ch.document_id != doc_id:
+                    continue
+                if "version_id !=" in sql_lower:
+                    if ver_id is not None and ch.version_id == ver_id:
+                        continue
+                elif ver_id is not None and ch.version_id != ver_id:
+                    continue
+                to_del.append(cid)
             for cid in to_del:
                 self.chunks.pop(cid, None)
                 removed += 1

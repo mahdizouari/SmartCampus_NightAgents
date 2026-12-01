@@ -1074,6 +1074,34 @@ async def trigger_document_indexing(
     )
 
 
+@router.post(
+    "/{document_id}/reindex",
+    response_model=DocumentIndexingResult,
+    status_code=status.HTTP_200_OK,
+    summary="Atomically re-index an official document and replace old vector chunks (SA-58)",
+)
+async def reindex_document_endpoint(
+    document_id: uuid.UUID,
+    actor: RequireDocumentAdmin,
+    db: AsyncSession = Depends(get_db),
+    purge_superseded_chunks: bool = Query(
+        default=True,
+        description=(
+            "When true, atomically deletes superseded prior-version chunks in the same "
+            "transaction so no orphan vectors remain."
+        ),
+    ),
+) -> DocumentIndexingResult:
+    """Force atomic re-indexing of a document in a single DB transaction (RBAC & school-scoped)."""
+    await sync_svc.verify_actor_account_exists(db, actor)
+    return await sync_svc.reindex_document_atomically(
+        document_id,
+        db,
+        actor=actor,
+        purge_superseded_chunks=purge_superseded_chunks,
+    )
+
+
 @router.get(
     "/{document_id}/sync-jobs",
     response_model=DocumentSyncJobListResponse,
