@@ -1140,23 +1140,26 @@ class VisionSupervisor:
                 for cit in exec_result.citations:
                     collected_chunks.append(cit.model_dump())
                 if not exec_result.citations and exec_result.data is not None:
-                    collected_chunks.append(
-                        {
-                            "id": f"tool-{spec.name}",
-                            "documentTitle": (
-                                exec_result.source_attribution
-                                or spec.source_attribution
-                                or "Catalogue PostgreSQL NAU"
-                            ),
-                            "source_document": (
-                                exec_result.source_attribution
-                                or spec.source_attribution
-                                or "Catalogue PostgreSQL NAU"
-                            ),
-                            "snippet": str(exec_result.data)[:500],
-                            "chunk_id": f"tool-{spec.name}",
-                        }
-                    )
+                    from app.services.agent_tools_service import is_empty_tool_result_data
+
+                    if not is_empty_tool_result_data(exec_result.data):
+                        collected_chunks.append(
+                            {
+                                "id": f"tool-{spec.name}",
+                                "documentTitle": (
+                                    exec_result.source_attribution
+                                    or spec.source_attribution
+                                    or "Catalogue PostgreSQL NAU"
+                                ),
+                                "source_document": (
+                                    exec_result.source_attribution
+                                    or spec.source_attribution
+                                    or "Catalogue PostgreSQL NAU"
+                                ),
+                                "snippet": str(exec_result.data)[:500],
+                                "chunk_id": f"tool-{spec.name}",
+                            }
+                        )
 
         return records, collected_chunks, gate_action_prompt, rag_tool_meta
 
@@ -1199,6 +1202,14 @@ class VisionSupervisor:
         if rag_tool_ran and rag_tool_meta is not None:
             rag_crag_status = rag_tool_meta.get("crag_status")
             rag_has_grounding = rag_tool_meta.get("has_grounding")
+            if (rag_crag_status == "NO_MATCH" or not rag_has_grounding) and base_chunks:
+                from app.services.agent_tools_service import catalog_chunks_ground_query
+
+                if catalog_chunks_ground_query(req_payload.message, base_chunks):
+                    rag_crag_status = "GROUNDED"
+                    rag_has_grounding = True
+                else:
+                    base_chunks = []
             if (rag_crag_status == "NO_MATCH" or not rag_has_grounding) and not base_chunks:
                 from app.services import rag_qa_service
 

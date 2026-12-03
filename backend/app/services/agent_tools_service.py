@@ -24,9 +24,9 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -58,43 +58,81 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _PROGRAM_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:iit-ing-glid|glid|g[ée]nie\s+logiciel)\b", re.IGNORECASE), "IIT-ING-GLID"),
     (
-        re.compile(r"\b(?:iit-ing-arsi|arsi|cybers[ée]curit[ée]|r[ée]seaux)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:iit-ing-glid|glid|g[ée]nie\s+logiciel)\b|جيني\s+لوجيسيال|هندسة\s+البرمجيات",
+            re.IGNORECASE,
+        ),
+        "IIT-ING-GLID",
+    ),
+    (
+        re.compile(
+            r"\b(?:iit-ing-arsi|arsi|cybers[ée]curit[ée]|r[ée]seaux)\b|"
+            r"أمن\s+سيبراني|سيبراني|شبكات",
+            re.IGNORECASE,
+        ),
         "IIT-ING-ARSI",
     ),
     (
         re.compile(
             r"\b(?:iit-ing-dsia|dsia|sdia|data\s+science|science\s+des\s+donn[ée]es|"
-            r"intelligence\s+artificielle)\b",
+            r"intelligence\s+artificielle)\b|ذكاء\s+اصطناعي|علوم\s+البيانات",
             re.IGNORECASE,
         ),
         "IIT-ING-DSIA",
     ),
     (
-        re.compile(r"\b(?:iit-ing-meca|g[ée]nie\s+m[ée]canique|m[ée]canique|meca)\b", re.I),
+        re.compile(
+            r"\b(?:iit-ing-meca|g[ée]nie\s+m[ée]canique|m[ée]canique|meca)\b|"
+            r"هندسة\s+ميكانيكية|ميكانيك",
+            re.IGNORECASE,
+        ),
         "IIT-ING-MECA",
     ),
     (
-        re.compile(r"\b(?:iit-ing-indus|g[ée]nie\s+industriel|industriel|indus)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:iit-ing-indus|g[ée]nie\s+industriel|industriel|indus)\b|"
+            r"هندسة\s+صناعية|صناعية",
+            re.IGNORECASE,
+        ),
         "IIT-ING-INDUS",
     ),
     (
-        re.compile(r"\b(?:iit-ing-ener|g[ée]nie\s+[ée]nerg[ée]tique|[ée]nerg[ée]tique)\b", re.I),
+        re.compile(
+            r"\b(?:iit-ing-ener|g[ée]nie\s+[ée]nerg[ée]tique|[ée]nerg[ée]tique)\b|"
+            r"هندسة\s+طاقية|طاقية",
+            re.IGNORECASE,
+        ),
         "IIT-ING-ENER",
     ),
-    (re.compile(r"\b(?:iit-ing-civil|g[ée]nie\s+civil|civil)\b", re.IGNORECASE), "IIT-ING-CIVIL"),
     (
-        re.compile(r"\b(?:iit-prepa|pr[ée]pa|pr[ée]paratoire)\b|بريبا|تحضيري", re.IGNORECASE),
+        re.compile(
+            r"\b(?:iit-ing-civil|g[ée]nie\s+civil|civil)\b|هندسة\s+مدنية|مدنية|سيفيل",
+            re.IGNORECASE,
+        ),
+        "IIT-ING-CIVIL",
+    ),
+    (
+        re.compile(
+            r"\b(?:iit-prepa|cycle\s+pr[ée]paratoire|classes?\s+pr[ée]paratoires?|"
+            r"pr[ée]pa|pr[ée]paratoire)\b|بريبا|تحضيري|المرحلة\s+التحضيرية",
+            re.IGNORECASE,
+        ),
         "IIT-PREPA",
     ),
     (
-        re.compile(r"\b(?:iit-lic-info|licence\s+(?:en\s+)?(?:sciences\s+de\s+l['’])?info)", re.I),
+        re.compile(
+            r"\b(?:iit-lic-info|licence\s+(?:en\s+)?(?:sciences\s+de\s+l['’])?info\w*)\b|"
+            r"(?:ليسونس|إجازة|اجازة)\s+(?:في\s+)?(?:الإعلامية|اعلامية|إعلامية|انفو)",
+            re.IGNORECASE,
+        ),
         "IIT-LIC-INFO",
     ),
     (
         re.compile(
-            r"\b(?:isb-lic-business|administration\s+des\s+affaires|licence\s+business)\b", re.I
+            r"\b(?:isb-lic-business|administration\s+des\s+affaires|licence\s+business|"
+            r"bachelor\s+business)\b|إدارة\s+الأعمال",
+            re.IGNORECASE,
         ),
         "ISB-LIC-BUSINESS",
     ),
@@ -108,14 +146,16 @@ _PROGRAM_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:isb-master-mgmt|master\s+management|management\s+strat[ée]gique)\b",
+            r"\b(?:isb-master-mgmt|master\s+management|management\s+strat[ée]gique)\b|"
+            r"(?:ماستر|ماجستير)\s+(?:الإدارة|التسيير|إدارة)",
             re.IGNORECASE,
         ),
         "ISB-MASTER-MGMT",
     ),
     (
         re.compile(
-            r"\b(?:isa-lic-design|architecture\s+d['’]int[ée]rieur|design\s+d['’]espace)\b",
+            r"\b(?:isa-lic-design|architecture\s+d['’]int[ée]rieur|design\s+d['’]espace)\b|"
+            r"تصميم\s+داخلي",
             re.IGNORECASE,
         ),
         "ISA-LIC-DESIGN",
@@ -125,9 +165,17 @@ _PROGRAM_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "ISA-ARCHI-2",
     ),
     (
-        re.compile(r"\b(?:isa-archi-1|architecture)\b|هندسة\s+معمارية|عمارة", re.IGNORECASE),
+        re.compile(
+            r"\b(?:isa-archi-1|architecture)\b|هندسة\s+معمارية|عمارة|أركيتكتور|أرشيتكتور",
+            re.IGNORECASE,
+        ),
         "ISA-ARCHI-1",
     ),
+)
+
+_STANDALONE_LICENCE_RE = re.compile(
+    r"\b(?:licence|licences)\b|ليسونس|إجازة|اجازة",
+    re.IGNORECASE,
 )
 
 _AVERAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -140,18 +188,38 @@ _AVERAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _COMPARISON_CUES_RE = re.compile(
-    r"\b(?:compar\w*|diff[ée]rence|versus|vs\.?|plut[ôo]t\s+que|ou\s+bien)\b|الفرق|مقارنة",
+    r"\b(?:compar\w*|diff[ée]rence|versus|vs\.?|plut[ôo]t\s+que|ou\s+bien|"
+    r"walla|wala|far9|khir\s+men|5ir\s+men)\b|الفرق|مقارنة|ولا|خير\s+من",
     re.IGNORECASE,
 )
 _CATALOG_LIST_CUES_RE = re.compile(
-    r"\b(?:liste\s+des?\s+(?:fili[èe]res?|formations?|programmes?)|catalogue|"
-    r"toutes\s+les\s+(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?))\b|"
-    r"قائمة\s+(?:الشعب|التخصصات|التكوينات)",
+    r"\b(?:liste\s+des?\s+(?:fili[èe]res?|formations?|programmes?|sp[ée]cialit[ée]s?)|"
+    r"catalogue|"
+    r"toutes\s+les\s+(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?)|"
+    r"quelles?\s+(?:sont\s+)?les\s+(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?)|"
+    r"(?:fili[èe]res?|formations?|programmes?|sp[ée]cialit[ée]s?)\s+"
+    r"(?:disponibles?|propos[ée]e?s?|de\s+l['’]|d['’]|[àa]\s+l['’])|"
+    r"(?:chnowa|chnouma|chnoua|chnouwa)\s+(?:les\s+)?"
+    r"(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?))\b|"
+    r"(?:قائمة|ما\s+هي|شنوة|شنية|شنيما|شنوما)\s+"
+    r"(?:الشعب|التخصصات|التكوينات|البرامج|الاختصاصات|الفروع|"
+    r"الفيليارات|فيليارات|الفورماسيونات|فورماسيونات|السباسياليتيات|سباسياليتيات)|"
+    r"(?:تخصصات|شعب|برامج|اختصاصات|فيليارات|الفيليارات)\s+(?:متاع\s+)?(?:الـ\s*)?"
+    r"(?:iit|isb|isa|المعهد|المدرسة)",
+    re.IGNORECASE,
+)
+_OFF_CATALOG_CONCEPT_RE = re.compile(
+    r"\b(?:parking|stationnement|souterrain\w*|mars|martien\w*|vaisseau\w*|spatial\w*|"
+    r"caf[ée]t[ée]ria|restaurant|cantine|foyer|dortoir|logement|h[ée]bergement|"
+    r"transport|navette|piscine|gymnase|h[ôo]tel|avion|billet|visa|passeport)\b|"
+    r"باركينغ|موقف\s+سيارات|المريخ|فضاء|مبيت|سكن\s+جامعي|مطعم|حافلة",
     re.IGNORECASE,
 )
 _FEE_OR_PREREQ_CUES_RE = re.compile(
-    r"\b(?:frais|tarif|prix|co[ûu]t|scolarit[ée]|pr[ée]requis|conditions?\s+d['’]acc[èe]s|"
-    r"9adech|gaddech)\b|قداش|معاليم|مصاريف|شروط",
+    r"\b(?:frais|tarif\w*|prix|co[ûu]t|scolarit[ée]|pr[ée]requis|"
+    r"conditions?\s+d['’](?:acc[èe]s|admission)|seuil\w*|campagne\w*|"
+    r"9adech|b9adech|be9adech|gaddech|2addech)\b|"
+    r"قداش|بقداش|معاليم|مصاريف|تكلفة|رسوم|شروط",
     re.IGNORECASE,
 )
 _SLOT_CUES_RE = re.compile(
@@ -276,12 +344,81 @@ def _is_async_db_session(db: Any) -> bool:
     return isinstance(db, AsyncSession) or callable(getattr(db, "execute", None))
 
 
-def _extract_program_codes_from_text(text_val: str) -> list[str]:
+def _extract_program_codes_from_text(
+    text_val: str,
+    *,
+    school_code: SchoolCodeLower | None = None,
+) -> list[str]:
     found: list[str] = []
     for pattern, code in _PROGRAM_ALIAS_PATTERNS:
         if pattern.search(text_val) and code not in found:
             found.append(code)
+
+    # Support contextual standalone "Licence" / "ليسونس" / "إجازة" (e.g. "Prépa vs Licence")
+    if _STANDALONE_LICENCE_RE.search(text_val) and not any("-LIC-" in c for c in found):
+        if "IIT-PREPA" in found or school_code == "iit" or _COMPARISON_CUES_RE.search(text_val):
+            default_lic = "ISB-LIC-BUSINESS" if (
+                school_code == "isb" and "IIT-PREPA" not in found
+            ) else "IIT-LIC-INFO"
+            if default_lic not in found:
+                found.append(default_lic)
+        elif school_code == "isb":
+            found.append("ISB-LIC-BUSINESS")
+
     return found
+
+
+def _build_catalog_source_attribution(
+    schools: Iterable[str | None] | None = None,
+) -> str:
+    """Format canonical SA-73 official source attribution (`Catalogue PostgreSQL NAU — ...`)."""
+    order = ("IIT", "ISB", "ISA")
+    normalized: set[str] = set()
+    if schools is not None:
+        for raw in schools:
+            if not raw:
+                continue
+            upper = str(raw).strip().upper()
+            if upper in order:
+                normalized.add(upper)
+    if not normalized:
+        return "Catalogue PostgreSQL NAU — IIT/ISB/ISA"
+    ordered = [code for code in order if code in normalized]
+    return f"Catalogue PostgreSQL NAU — {'/'.join(ordered)}"
+
+
+def is_empty_tool_result_data(data: Any) -> bool:
+    """Return True when a tool result payload explicitly indicates empty/not-found/offline data."""
+    if not isinstance(data, dict):
+        return False
+    if data.get("found") is False:
+        return True
+    if data.get("database_available") is False:
+        return True
+    if "total" in data and data.get("total") == 0:
+        return True
+    if "count" in data and data.get("count") == 0:
+        return True
+    return False
+
+
+def catalog_chunks_ground_query(query: str, chunks: list[dict[str, Any]]) -> bool:
+    """Verify PostgreSQL catalog chunks genuinely ground the query without off-catalog hijacks."""
+    catalog_snippets = [
+        str(c.get("snippet") or c.get("content") or "")
+        for c in chunks
+        if str(c.get("chunk_id") or c.get("id") or "").startswith("catalog-")
+        and str(c.get("snippet") or c.get("content") or "").strip()
+    ]
+    if not catalog_snippets:
+        return False
+
+    combined_catalog_text = " ".join(catalog_snippets).lower()
+    for match in _OFF_CATALOG_CONCEPT_RE.finditer(query or ""):
+        concept = match.group(0).strip().lower()
+        if concept and concept not in combined_catalog_text:
+            return False
+    return True
 
 
 def _extract_school_from_text(
@@ -462,7 +599,18 @@ class ProgramSummaryToolItem(_StrictToolBase):
     degree_level: DegreeLevel
     degree_title: str
     duration_years: int
+    study_modes: list[str] = Field(default_factory=list)
     source_document: str
+
+
+class CampaignToolItem(_StrictToolBase):
+    phase_name: str
+    academic_year: str
+    school_code: SchoolCodeLower
+    opens_at: str | None = None
+    closes_at: str | None = None
+    is_open: bool = True
+    source_document: str = ""
 
 
 class ListSchoolProgramsOutput(_StrictToolBase):
@@ -470,6 +618,7 @@ class ListSchoolProgramsOutput(_StrictToolBase):
     school_filter: SchoolCodeLower | None = None
     programs: list[ProgramSummaryToolItem] = Field(default_factory=list)
     database_available: bool = True
+    source_attribution: str = "Catalogue PostgreSQL NAU — IIT/ISB/ISA"
 
 
 # 3. get_program_details_tool (1.2_Librarian, 1.5_Advisor)
@@ -501,8 +650,10 @@ class GetProgramDetailsOutput(_StrictToolBase):
     study_modes: list[str] = Field(default_factory=list)
     prerequisites: list[PrerequisiteToolItem] = Field(default_factory=list)
     fees: list[FeeToolItem] = Field(default_factory=list)
+    active_campaigns: list[CampaignToolItem] = Field(default_factory=list)
     active_campaign_count: int = Field(default=0, ge=0)
     message: str | None = None
+    source_attribution: str = "Catalogue PostgreSQL NAU — IIT/ISB/ISA"
 
 
 # 4. compare_programs_tool (1.2_Librarian, 1.5_Advisor)
@@ -520,6 +671,7 @@ class CompareProgramsOutput(_StrictToolBase):
     count: int = Field(default=0, ge=0)
     programs: list[ComparedProgramItem] = Field(default_factory=list)
     missing_codes: list[str] = Field(default_factory=list)
+    source_attribution: str = "Catalogue PostgreSQL NAU — IIT/ISB/ISA"
 
 
 # 5. get_program_prerequisites_and_fees_tool (1.2_Librarian, 1.3_Gatekeeper, 1.5_Advisor)
@@ -536,7 +688,9 @@ class GetProgramPrereqsFeesOutput(_StrictToolBase):
     school_code: SchoolCodeLower | None = None
     prerequisites: list[PrerequisiteToolItem] = Field(default_factory=list)
     fees: list[FeeToolItem] = Field(default_factory=list)
+    active_campaigns: list[CampaignToolItem] = Field(default_factory=list)
     note: str | None = None
+    source_attribution: str = "Catalogue PostgreSQL NAU — IIT/ISB/ISA"
 
 
 # 6. evaluate_eligibility_tool (1.3_Gatekeeper)
@@ -779,6 +933,8 @@ class RegisteredTool:
 
 
 def _program_to_tool_summary(prog: Program) -> ProgramSummaryToolItem:
+    raw_modes = getattr(prog, "study_modes", None)
+    study_modes = [str(m) for m in raw_modes] if isinstance(raw_modes, (list, tuple)) else []
     return ProgramSummaryToolItem(
         code=prog.code,
         school_code=prog.school_code,  # type: ignore[arg-type]
@@ -786,23 +942,151 @@ def _program_to_tool_summary(prog: Program) -> ProgramSummaryToolItem:
         degree_level=prog.degree_level,  # type: ignore[arg-type]
         degree_title=prog.degree_title,
         duration_years=int(prog.duration_years),
+        study_modes=study_modes,
         source_document=prog.source_document,
     )
 
 
 def _program_citation(prog: ProgramSummaryToolItem, snippet: str) -> ChatCitation:
+    catalog_attr = _build_catalog_source_attribution([prog.school_code])
+    raw_src = (prog.source_document or "").strip()
+    if not raw_src or raw_src.startswith("TODO("):
+        source_doc = catalog_attr
+    elif "Catalogue PostgreSQL NAU" in raw_src:
+        source_doc = raw_src
+    else:
+        source_doc = f"{catalog_attr} ({raw_src})"
     return ChatCitation(
         id=f"catalog-{prog.code.lower()}",
-        documentTitle=f"{prog.title} ({prog.code})",
-        source_document=prog.source_document or f"Catalogue PostgreSQL NAU — {prog.code}",
+        documentTitle=f"{prog.title} ({prog.code}) — {catalog_attr}",
+        source_document=source_doc,
         school=prog.school_code.upper(),
         school_code=prog.school_code,
         program=prog.code,
         section=prog.degree_title,
         section_ref=prog.degree_title,
-        snippet=snippet[:400],
+        snippet=snippet[:700],
         chunk_id=f"catalog-{prog.code.lower()}",
     )
+
+
+def _is_fee_currently_valid(fee_obj: Any, *, today: date | None = None) -> bool:
+    if hasattr(fee_obj, "is_current_valid") and isinstance(fee_obj.is_current_valid, bool):
+        return fee_obj.is_current_valid
+    eff_from = getattr(fee_obj, "effective_from", None)
+    eff_to = getattr(fee_obj, "effective_to", None)
+    if eff_from is None:
+        return True
+    ref_day = today or date.today()
+    return bool(eff_from <= ref_day and (eff_to is None or eff_to >= ref_day))
+
+
+def _campaign_to_tool_item(camp: Any) -> CampaignToolItem:
+    opens_val = getattr(camp, "opens_at", None)
+    closes_val = getattr(camp, "closes_at", None)
+    return CampaignToolItem(
+        phase_name=str(getattr(camp, "phase_name", None) or getattr(camp, "title", "")),
+        academic_year=str(getattr(camp, "academic_year", "")),
+        school_code=str(getattr(camp, "school_code", "iit")).lower(),  # type: ignore[arg-type]
+        opens_at=opens_val.isoformat() if isinstance(opens_val, (date, datetime)) else (
+            str(opens_val) if opens_val else None
+        ),
+        closes_at=closes_val.isoformat() if isinstance(closes_val, (date, datetime)) else (
+            str(closes_val) if closes_val else None
+        ),
+        is_open=bool(getattr(camp, "is_open", True)),
+        source_document=str(getattr(camp, "source_document", "") or ""),
+    )
+
+
+def _format_catalog_structured_snippet(
+    prog: ProgramSummaryToolItem,
+    *,
+    description: str = "",
+    prerequisites: list[PrerequisiteToolItem] | None = None,
+    fees: list[FeeToolItem] | None = None,
+    campaigns: list[CampaignToolItem] | None = None,
+    prefix: str = "",
+) -> str:
+    """Format structured PostgreSQL catalog fields for VISION prompt injection."""
+    catalog_attr = _build_catalog_source_attribution([prog.school_code])
+    modes_str = f", modalités: {'/'.join(prog.study_modes)}" if prog.study_modes else ""
+    parts: list[str] = [
+        f"{prefix}{prog.title} [{prog.code}] ({prog.school_code.upper()}, "
+        f"{prog.degree_title}, {prog.duration_years} ans{modes_str})."
+    ]
+    if description:
+        parts.append(description.strip()[:220])
+    if prerequisites:
+        pr_items = [
+            f"{p.entry_track}: {p.required_diploma}"
+            + (f" (moy. min. {p.min_average}/20)" if p.min_average is not None else "")
+            for p in prerequisites[:3]
+        ]
+        parts.append("Prérequis: " + " ; ".join(pr_items) + ".")
+    if fees:
+        fee_items = [
+            f"{f.academic_year}: {f.tuition_amount:.0f} {f.currency}"
+            + (f" ({f.payment_schedule})" if f.payment_schedule else "")
+            for f in fees[:2]
+        ]
+        parts.append("Tarifs DB: " + " ; ".join(fee_items) + ".")
+    if campaigns:
+        camp_items = [
+            f"{c.phase_name} ({c.academic_year}"
+            + (f", clôture {c.closes_at[:10]}" if c.closes_at else "")
+            + ")"
+            for c in campaigns[:2]
+        ]
+        parts.append("Campagnes ouvertes: " + " ; ".join(camp_items) + ".")
+    parts.append(f"Source officielle: {catalog_attr}.")
+    return " ".join(parts)
+
+
+async def _resolve_program_identifier(
+    db: Any,
+    raw_identifier: str,
+    *,
+    school_code: SchoolCodeLower | None = None,
+) -> str:
+    """Normalize a program code, alias (GLID/SDIA/Prépa/Licence), UUID, or fuzzy title."""
+    cleaned = raw_identifier.strip()
+    if not cleaned:
+        return cleaned
+
+    # 1. Valid UUID -> pass through unchanged
+    try:
+        uuid.UUID(cleaned)
+        return cleaned
+    except ValueError:
+        pass
+
+    # 2. Canonical NAU program code shape (e.g. "iit-ing-glid" -> "IIT-ING-GLID")
+    upper = cleaned.upper()
+    if re.fullmatch(r"(?:IIT|ISB|ISA)-[A-Z0-9-]+", upper):
+        return upper
+
+    # 3. Multilingual alias matching (GLID, SDIA, ARSI, Prépa, Licence, Génie Civil, etc.)
+    alias_codes = _extract_program_codes_from_text(cleaned, school_code=school_code)
+    if alias_codes:
+        return alias_codes[0]
+
+    # 4. Fuzzy PostgreSQL fallback via catalog_service.list_programs(search=...)
+    if db is not None and _is_async_db_session(db):
+        try:
+            _, matches = await catalog_service.list_programs(
+                db,
+                school_code=school_code,
+                search=cleaned,
+                is_active=True,
+                limit=1,
+            )
+            if matches:
+                return str(matches[0].code)
+        except Exception:
+            pass
+
+    return upper
 
 
 async def _handle_rag_hybrid_search(
@@ -911,17 +1195,19 @@ async def _handle_list_school_programs(
     context: ToolExecutionContext,
 ) -> _ToolHandlerOutcome:
     school_filter = params.school_code or _normalize_school_code(context.campus_scope)
+    default_attr = _build_catalog_source_attribution([school_filter] if school_filter else None)
     if context.db is None or not _is_async_db_session(context.db):
         out = ListSchoolProgramsOutput(
             total=0,
             school_filter=school_filter,
             programs=[],
             database_available=False,
+            source_attribution=default_attr,
         )
         return _ToolHandlerOutcome(
             output=out,
             citations=[],
-            source_attribution="Catalogue PostgreSQL NAU — core.program",
+            source_attribution=default_attr,
         )
 
     total, rows = await catalog_service.list_programs(
@@ -933,26 +1219,27 @@ async def _handle_list_school_programs(
         limit=params.limit,
     )
     items = [_program_to_tool_summary(p) for p in rows]
+    attribution = _build_catalog_source_attribution(
+        [item.school_code for item in items] or ([school_filter] if school_filter else None)
+    )
     citations = [
         _program_citation(
             item,
-            (
-                f"{item.title} ({item.school_code.upper()}, "
-                f"{item.degree_title}, {item.duration_years} ans)."
-            ),
+            _format_catalog_structured_snippet(item),
         )
-        for item in items[:5]
+        for item in items[:6]
     ]
     out = ListSchoolProgramsOutput(
         total=int(total),
         school_filter=school_filter,
         programs=items,
         database_available=True,
+        source_attribution=attribution,
     )
     return _ToolHandlerOutcome(
         output=out,
         citations=citations,
-        source_attribution="Catalogue PostgreSQL NAU — core.program",
+        source_attribution=attribution,
     )
 
 
@@ -960,31 +1247,44 @@ async def _handle_get_program_details(
     params: GetProgramDetailsInput,
     context: ToolExecutionContext,
 ) -> _ToolHandlerOutcome:
+    school_hint = _normalize_school_code(context.campus_scope)
+    fallback_attr = _build_catalog_source_attribution([school_hint] if school_hint else None)
     if context.db is None or not _is_async_db_session(context.db):
         out = GetProgramDetailsOutput(
             found=False,
             message="Base de données catalogue indisponible pour cette requête.",
+            source_attribution=fallback_attr,
         )
         return _ToolHandlerOutcome(
             output=out,
             citations=[],
-            source_attribution="Catalogue PostgreSQL NAU — core.program",
+            source_attribution=fallback_attr,
         )
 
+    resolved_identifier = await _resolve_program_identifier(
+        context.db,
+        params.program_identifier,
+        school_code=school_hint,
+    )
     try:
         detail = await catalog_service.get_program_detail(
             context.db,
-            params.program_identifier,
+            resolved_identifier,
             only_active=True,
         )
     except HTTPException as exc:
-        out = GetProgramDetailsOutput(found=False, message=str(exc.detail))
+        out = GetProgramDetailsOutput(
+            found=False,
+            message=str(exc.detail),
+            source_attribution=fallback_attr,
+        )
         return _ToolHandlerOutcome(
             output=out,
             citations=[],
-            source_attribution="Catalogue PostgreSQL NAU — core.program",
+            source_attribution=fallback_attr,
         )
 
+    attribution = _build_catalog_source_attribution([detail.school_code])
     prog_summary = ProgramSummaryToolItem(
         code=detail.code,
         school_code=detail.school_code,
@@ -992,6 +1292,7 @@ async def _handle_get_program_details(
         degree_level=detail.degree_level,
         degree_title=detail.degree_title,
         duration_years=detail.duration_years,
+        study_modes=list(detail.study_modes),
         source_document=detail.source_document,
     )
     prereqs = [
@@ -1010,19 +1311,19 @@ async def _handle_get_program_details(
             tuition_amount=float(f.tuition_amount),
             currency=f.currency,
             payment_schedule=f.payment_schedule,
-            is_current_valid=f.is_current_valid,
+            is_current_valid=_is_fee_currently_valid(f),
             source_document=f.source_document,
         )
         for f in detail.fees
     ]
-    snippet_parts = [
-        (
-            f"{prog_summary.title} ({prog_summary.school_code.upper()}, "
-            f"{prog_summary.duration_years} ans)."
-        )
-    ]
-    if detail.description:
-        snippet_parts.append(detail.description[:240])
+    campaigns = [_campaign_to_tool_item(c) for c in detail.active_campaigns]
+    snippet = _format_catalog_structured_snippet(
+        prog_summary,
+        description=detail.description,
+        prerequisites=prereqs,
+        fees=fees,
+        campaigns=campaigns,
+    )
     out = GetProgramDetailsOutput(
         found=True,
         program=prog_summary,
@@ -1030,14 +1331,14 @@ async def _handle_get_program_details(
         study_modes=list(detail.study_modes),
         prerequisites=prereqs,
         fees=fees,
-        active_campaign_count=len(detail.active_campaigns),
+        active_campaigns=campaigns,
+        active_campaign_count=len(campaigns),
+        source_attribution=attribution,
     )
     return _ToolHandlerOutcome(
         output=out,
-        citations=[_program_citation(prog_summary, " ".join(snippet_parts))],
-        source_attribution=(
-            prog_summary.source_document or "Catalogue PostgreSQL NAU — core.program"
-        ),
+        citations=[_program_citation(prog_summary, snippet)],
+        source_attribution=attribution,
     )
 
 
@@ -1045,24 +1346,44 @@ async def _handle_compare_programs(
     params: CompareProgramsInput,
     context: ToolExecutionContext,
 ) -> _ToolHandlerOutcome:
+    school_hint = _normalize_school_code(context.campus_scope)
+    fallback_attr = _build_catalog_source_attribution([school_hint] if school_hint else None)
     if context.db is None or not _is_async_db_session(context.db):
         out = CompareProgramsOutput(
             count=0,
             programs=[],
             missing_codes=list(params.program_codes),
+            source_attribution=fallback_attr,
         )
         return _ToolHandlerOutcome(
             output=out,
             citations=[],
-            source_attribution="Catalogue PostgreSQL NAU — core.program",
+            source_attribution=fallback_attr,
         )
 
-    compared = await catalog_service.compare_programs(context.db, params.program_codes)
+    # Resolve aliases / names / case-insensitive codes while tracking original inputs
+    resolved_pairs: list[tuple[str, str]] = []
+    seen_resolved: set[str] = set()
+    for raw_code in params.program_codes[:4]:
+        resolved = await _resolve_program_identifier(
+            context.db,
+            raw_code,
+            school_code=school_hint,
+        )
+        key = resolved.upper()
+        if key not in seen_resolved:
+            seen_resolved.add(key)
+            resolved_pairs.append((raw_code, resolved))
+
+    resolved_identifiers = [resolved for _, resolved in resolved_pairs]
+    compared = await catalog_service.compare_programs(context.db, resolved_identifiers)
     found_codes: set[str] = set()
     items: list[ComparedProgramItem] = []
     citations: list[ChatCitation] = []
+    schools_seen: list[str] = []
     for item in compared:
         found_codes.add(item.program.code.upper())
+        schools_seen.append(item.program.school_code)
         summary = ProgramSummaryToolItem(
             code=item.program.code,
             school_code=item.program.school_code,
@@ -1070,6 +1391,7 @@ async def _handle_compare_programs(
             degree_level=item.program.degree_level,
             degree_title=item.program.degree_title,
             duration_years=item.program.duration_years,
+            study_modes=list(item.program.study_modes),
             source_document=item.program.source_document,
         )
         prereqs = [
@@ -1088,7 +1410,7 @@ async def _handle_compare_programs(
                 tuition_amount=float(f.tuition_amount),
                 currency=f.currency,
                 payment_schedule=f.payment_schedule,
-                is_current_valid=f.is_current_valid,
+                is_current_valid=_is_fee_currently_valid(f),
                 source_document=f.source_document,
             )
             for f in item.fees
@@ -1097,19 +1419,31 @@ async def _handle_compare_programs(
         citations.append(
             _program_citation(
                 summary,
-                (
-                    f"Comparaison : {summary.title} "
-                    f"({summary.degree_title}, {summary.duration_years} ans)."
+                _format_catalog_structured_snippet(
+                    summary,
+                    prerequisites=prereqs,
+                    fees=fees,
+                    prefix="Comparaison — ",
                 ),
             )
         )
 
-    missing = [c for c in params.program_codes if c.upper() not in found_codes]
-    out = CompareProgramsOutput(count=len(items), programs=items, missing_codes=missing)
+    attribution = _build_catalog_source_attribution(schools_seen or None)
+    missing = [
+        raw_code
+        for raw_code, resolved in resolved_pairs
+        if resolved.upper() not in found_codes and raw_code.upper() not in found_codes
+    ]
+    out = CompareProgramsOutput(
+        count=len(items),
+        programs=items,
+        missing_codes=missing,
+        source_attribution=attribution,
+    )
     return _ToolHandlerOutcome(
         output=out,
         citations=citations,
-        source_attribution="Catalogue PostgreSQL NAU — core.program",
+        source_attribution=attribution,
     )
 
 
@@ -1117,45 +1451,79 @@ async def _handle_get_program_prereqs_and_fees(
     params: GetProgramPrereqsFeesInput,
     context: ToolExecutionContext,
 ) -> _ToolHandlerOutcome:
+    school_hint = _normalize_school_code(context.campus_scope)
+    fallback_attr = _build_catalog_source_attribution([school_hint] if school_hint else None)
     if context.db is None or not _is_async_db_session(context.db):
         out = GetProgramPrereqsFeesOutput(
             found=False,
             note="Catalogue PostgreSQL indisponible pour consulter les prérequis et frais.",
+            source_attribution=fallback_attr,
         )
         return _ToolHandlerOutcome(
             output=out,
             citations=[],
-            source_attribution=(
-                "Catalogue PostgreSQL NAU — core.program_prerequisite & core.program_fee"
-            ),
+            source_attribution=fallback_attr,
         )
 
+    resolved_identifier = await _resolve_program_identifier(
+        context.db,
+        params.program_identifier,
+        school_code=school_hint,
+    )
     try:
         prog = await catalog_service.get_program_by_id_or_code(
             context.db,
-            params.program_identifier,
+            resolved_identifier,
             only_active=True,
         )
     except HTTPException as exc:
-        out = GetProgramPrereqsFeesOutput(found=False, note=str(exc.detail))
+        out = GetProgramPrereqsFeesOutput(
+            found=False,
+            note=str(exc.detail),
+            source_attribution=fallback_attr,
+        )
         return _ToolHandlerOutcome(
             output=out,
             citations=[],
-            source_attribution=(
-                "Catalogue PostgreSQL NAU — core.program_prerequisite & core.program_fee"
-            ),
+            source_attribution=fallback_attr,
         )
+
+    # Capture scalar attributes upfront (async SQLAlchemy safety)
+    prog_id = prog.id
+    prog_code = prog.code
+    prog_title = prog.title
+    prog_school: SchoolCodeLower = prog.school_code  # type: ignore[assignment]
+    prog_summary = _program_to_tool_summary(prog)
+    attribution = _build_catalog_source_attribution([prog_school])
 
     raw_prereqs = await catalog_service.get_program_prerequisites(
         context.db,
-        prog.id,
+        prog_id,
         entry_track=params.entry_track,
     )
     raw_fees = await catalog_service.get_program_fees(
         context.db,
-        prog.id,
+        prog_id,
         academic_year=params.academic_year,
     )
+    raw_campaigns: list[Any] = []
+    try:
+        all_campaigns = await catalog_service.list_campaigns(
+            context.db,
+            school_code=prog_school,
+            academic_year=params.academic_year,
+            is_open=True,
+        )
+        if isinstance(all_campaigns, list):
+            raw_campaigns = [
+                c
+                for c in all_campaigns
+                if getattr(c, "program_id", None) in (None, prog_id)
+            ]
+    except Exception:
+        raw_campaigns = []
+
+    today = date.today()
     prereqs = [
         PrerequisiteToolItem(
             entry_track=p.entry_track,  # type: ignore[arg-type]
@@ -1172,38 +1540,44 @@ async def _handle_get_program_prereqs_and_fees(
             tuition_amount=float(f.tuition_amount),
             currency=f.currency,
             payment_schedule=f.payment_schedule,
-            is_current_valid=True,
+            is_current_valid=_is_fee_currently_valid(f, today=today),
             source_document=f.source_document,
         )
         for f in raw_fees
     ]
-    prog_summary = _program_to_tool_summary(prog)
-    prereq_str = "; ".join(
-        f"{p.entry_track}: {p.required_diploma}"
-        + (f" (moyenne min. {p.min_average}/20)" if p.min_average is not None else "")
-        for p in prereqs[:3]
-    )
+    campaigns = [_campaign_to_tool_item(c) for c in raw_campaigns]
+
+    note_parts = [
+        "Tout frais ou seuil officiel doit être confirmé auprès du NAU Responsable "
+        "ou de la brochure officielle en vigueur."
+    ]
+    if not fees:
+        note_parts.append(
+            "Aucun tarif publié en base PostgreSQL pour ce programme : ne pas inventer de montant."
+        )
+
     out = GetProgramPrereqsFeesOutput(
         found=True,
-        program_code=prog.code,
-        program_title=prog.title,
-        school_code=prog.school_code,  # type: ignore[arg-type]
+        program_code=prog_code,
+        program_title=prog_title,
+        school_code=prog_school,
         prerequisites=prereqs,
         fees=fees,
-        note=(
-            "Tout frais ou seuil officiel doit être confirmé auprès du NAU Responsable "
-            "ou de la brochure officielle en vigueur."
-        ),
+        active_campaigns=campaigns,
+        note=" ".join(note_parts),
+        source_attribution=attribution,
+    )
+    snippet = _format_catalog_structured_snippet(
+        prog_summary,
+        prerequisites=prereqs,
+        fees=fees,
+        campaigns=campaigns,
+        prefix="Prérequis & Tarifs — ",
     )
     return _ToolHandlerOutcome(
         output=out,
-        citations=[
-            _program_citation(
-                prog_summary,
-                prereq_str or f"Prérequis & grille tarifaire DB pour {prog.title}.",
-            )
-        ],
-        source_attribution=prog.source_document or "Catalogue PostgreSQL NAU",
+        citations=[_program_citation(prog_summary, snippet)],
+        source_attribution=attribution,
     )
 
 
@@ -1998,7 +2372,7 @@ class AgentToolDispatcher:
         has_any_db = bool(context is not None and context.db is not None)
 
         school_code = _extract_school_from_text(message, fallback_scope=campus_scope)
-        program_codes = _extract_program_codes_from_text(message)
+        program_codes = _extract_program_codes_from_text(message, school_code=school_code)
         declared_avg = _extract_average_from_text(message)
         if declared_avg is None:
             declared_avg = _safe_float(facts.get("declared_overall_avg"))
@@ -2038,6 +2412,18 @@ class AgentToolDispatcher:
                             "program_identifier": program_codes[0],
                             "entry_track": entry_track,
                         },
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
+                len(program_codes) == 1
+                and has_live_db
+                and "get_program_details_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="get_program_details_tool",
+                        arguments={"program_identifier": program_codes[0]},
                         selection_source="deterministic_router",
                     )
                 )
@@ -2123,6 +2509,46 @@ class AgentToolDispatcher:
                     SelectedToolCall(
                         tool_name="compare_programs_tool",
                         arguments={"program_codes": program_codes[:4]},
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
+                len(program_codes) == 1
+                and _FEE_OR_PREREQ_CUES_RE.search(message)
+                and has_live_db
+                and "get_program_prerequisites_and_fees_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="get_program_prerequisites_and_fees_tool",
+                        arguments={
+                            "program_identifier": program_codes[0],
+                            "entry_track": entry_track,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
+                len(program_codes) == 1
+                and has_live_db
+                and "get_program_details_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="get_program_details_tool",
+                        arguments={"program_identifier": program_codes[0]},
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
+                _CATALOG_LIST_CUES_RE.search(message)
+                and has_live_db
+                and "list_school_programs_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="list_school_programs_tool",
+                        arguments={"school_code": school_code, "limit": 15},
                         selection_source="deterministic_router",
                     )
                 )
@@ -2321,45 +2747,46 @@ class AgentToolDispatcher:
             input_model=ListSchoolProgramsInput,
             output_model=ListSchoolProgramsOutput,
             handler=_handle_list_school_programs,
-            source_attribution="Catalogue PostgreSQL NAU — core.program",
+            source_attribution="Catalogue PostgreSQL NAU — IIT/ISB/ISA",
         )
         self.register_tool(
             name="get_program_details_tool",
             description=(
                 "Fetch complete details, prerequisites, official DB fees, and active campaigns "
-                "for a specific IIT/ISB/ISA program by code or UUID."
+                "for a specific IIT/ISB/ISA program by code, alias, name, or UUID."
             ),
             allowed_sub_agents=("1.2_Librarian", "1.5_Advisor"),
             permission_level="PUBLIC_READ",
             input_model=GetProgramDetailsInput,
             output_model=GetProgramDetailsOutput,
             handler=_handle_get_program_details,
-            source_attribution="Catalogue PostgreSQL NAU — core.program",
+            source_attribution="Catalogue PostgreSQL NAU — IIT/ISB/ISA",
         )
         self.register_tool(
             name="compare_programs_tool",
-            description="Compare 2 to 4 official IIT/ISB/ISA programs side by side.",
+            description=(
+                "Compare 2 to 4 official IIT/ISB/ISA programs side by side by code or alias "
+                "(e.g. Prépa vs Licence, GLID vs SDIA)."
+            ),
             allowed_sub_agents=("1.2_Librarian", "1.5_Advisor"),
             permission_level="PUBLIC_READ",
             input_model=CompareProgramsInput,
             output_model=CompareProgramsOutput,
             handler=_handle_compare_programs,
-            source_attribution="Catalogue PostgreSQL NAU — core.program",
+            source_attribution="Catalogue PostgreSQL NAU — IIT/ISB/ISA",
         )
         self.register_tool(
             name="get_program_prerequisites_and_fees_tool",
             description=(
-                "Retrieve official database entry prerequisites and tuition fee schedules "
-                "for a given program without inventing figures."
+                "Retrieve official database entry prerequisites, active admission campaigns, "
+                "and tuition fee schedules for a given program without inventing figures."
             ),
             allowed_sub_agents=("1.2_Librarian", "1.3_Gatekeeper", "1.5_Advisor"),
             permission_level="PUBLIC_READ",
             input_model=GetProgramPrereqsFeesInput,
             output_model=GetProgramPrereqsFeesOutput,
             handler=_handle_get_program_prereqs_and_fees,
-            source_attribution=(
-                "Catalogue PostgreSQL NAU — core.program_prerequisite & core.program_fee"
-            ),
+            source_attribution="Catalogue PostgreSQL NAU — IIT/ISB/ISA",
         )
         self.register_tool(
             name="evaluate_eligibility_tool",
