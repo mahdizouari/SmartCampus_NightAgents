@@ -39,6 +39,27 @@ class ChatCitation(BaseModel):
     relevance_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
+class ChatToolCallTrace(BaseModel):
+    """Structured tool-invocation trace metadata attached to a VISION turn (SA-70)."""
+
+    tool_name: str
+    sub_agent: VisionSubAgent
+    permission_level: Literal["PUBLIC_READ", "AUTH_READ", "AUTH_STATE_CHANGE"]
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    status: Literal[
+        "EXECUTED",
+        "BLOCKED_AUTH",
+        "BLOCKED_RBAC",
+        "BLOCKED_HITL",
+        "ERROR",
+        "SKIPPED",
+    ]
+    result_summary: str | None = None
+    source_attribution: str | None = None
+    latency_ms: int = Field(default=0, ge=0)
+    error: str | None = None
+
+
 class ChatTurnInput(BaseModel):
     role: Literal["user", "assistant", "system"]
     content: str = Field(..., min_length=1, max_length=4000)
@@ -100,6 +121,10 @@ class ChatMessageResponse(BaseModel):
     detectedDialect: DetectedDialect
     intent: str
     citations: list[ChatCitation] = Field(default_factory=list)
+    tool_calls: list[ChatToolCallTrace] = Field(
+        default_factory=list,
+        description="Structured trace of invoked VISION sub-agent tools for this turn (SA-70).",
+    )
     suggested_actions: list[str] = Field(default_factory=list)
     actionPrompt: ActionPrompt | None = None
     provider: str

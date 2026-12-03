@@ -7,6 +7,7 @@ import {
   ChatActionPrompt,
   ChatMessage,
   CragStatus,
+  ToolCallTrace,
   TrackRecommendation,
   VisionSubAgentId,
 } from '@/types';
@@ -36,6 +37,7 @@ export interface ChatResponse {
   candidate_status?: CandidateStatus;
   crag_status?: CragStatus;
   has_grounding?: boolean;
+  tool_calls?: ToolCallTrace[];
   citations?: {
     id: string;
     documentTitle: string;
@@ -112,6 +114,7 @@ class ChatService {
         })),
         cragStatus: res.crag_status ?? undefined,
         hasGrounding: res.has_grounding ?? undefined,
+        toolCalls: res.tool_calls,
         actionPrompt: res.actionPrompt,
         actorStage: res.actor_stage
           ? normalizeRoleToActorStage(res.actor_stage, false)

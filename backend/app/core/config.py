@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     LLM_MAX_TOKENS: int = 1024
     LLM_TIMEOUT_SECONDS: float = 60.0
     LLM_FALLBACK_TO_MOCK: bool = True
+    AGENT_LLM_TOOL_CALLING_ENABLED: bool = False  # Opt-in OpenAI-compatible function calling
+    AGENT_MAX_TOOL_CALLS_PER_TURN: int = 3
 
     # VLM Transcript Extraction Settings (Bonus-1 / SA-42: VISION 1.4 Reader via Ollama)
     VLM_PROVIDER: str = "ollama"  # ollama | openai_compatible | mock
