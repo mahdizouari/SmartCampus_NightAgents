@@ -401,7 +401,7 @@ def classify_intent_and_subagent(
             ["Consulter les créneaux disponibles", "Préparer le QCM d'entretien"],
         )
 
-    # 6. Pre-inscription documents & transcript upload (FR, Fusha, Derja, Arabizi)
+    # 6. Pre-inscription documents, QCM & transcript upload (FR, Fusha, Derja, Arabizi)
     if any(
         k in lower
         for k in (
@@ -410,6 +410,8 @@ def classify_intent_and_subagent(
             "ocr",
             "préinscription",
             "preinscription",
+            "qcm",
+            "quiz",
             "upload",
             "dossier",
             "documents",
@@ -1270,6 +1272,7 @@ async def generate_chat_reply(
     account_id: str | None = None,
     is_authenticated: bool = False,
     actor_role: str | None = None,
+    school_scope: str | None = None,
     redis_client: Redis | None = None,
     db: AsyncSession | None = None,
 ) -> ChatMessageResponse:
@@ -1305,6 +1308,7 @@ async def generate_chat_reply(
         account_id=account_id,
         is_authenticated=is_authenticated,
         actor_role=resolved_role,
+        school_scope=school_scope,
         candidate_status="AUTHENTICATED" if is_authenticated else "ANONYMOUS",
     )
     supervisor = get_default_vision_supervisor()

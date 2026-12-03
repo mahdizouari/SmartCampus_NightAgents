@@ -45,6 +45,7 @@ async def post_chat_message(
     is_authenticated = False
     account_id: str | None = None
     candidate_id: str | None = None
+    school_scope: str | None = None
     actor_role = "guest"
 
     if credentials is not None and credentials.scheme.lower() == "bearer":
@@ -53,6 +54,8 @@ async def post_chat_message(
         account_id = str(claims["sub"])
         raw_cand_id = claims.get("candidate_id")
         candidate_id = str(raw_cand_id) if raw_cand_id else None
+        raw_scope = claims.get("school_scope")
+        school_scope = str(raw_scope).strip().lower() if raw_scope else None
         actor_role = str(claims.get("role") or "student").lower()
     else:
         await enforce_guest_chat_rate_limit(request, response)
@@ -74,6 +77,7 @@ async def post_chat_message(
         account_id=account_id,
         is_authenticated=is_authenticated,
         actor_role=actor_role,
+        school_scope=school_scope,
         db=db,
     )
 

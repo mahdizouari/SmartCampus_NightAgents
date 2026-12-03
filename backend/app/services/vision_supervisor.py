@@ -345,9 +345,13 @@ class DefaultActionGuard:
         ):
             return ActionGuardDecision(
                 allowed=False,
-                reason="Give-or-Keep auth gate: authentication required for this tool.",
+                code="login_required",
+                reason=(
+                    "Give-or-Keep auth gate (login_required): authentication required "
+                    "for this tool."
+                ),
                 action_prompt="AUTH_REQUIRED",
-                audit_required=False,
+                audit_required=(tool.permission_level == "AUTH_STATE_CHANGE"),
             )
 
         if is_candidate_role(context.actor_role):
@@ -971,9 +975,11 @@ class VisionSupervisor:
         return ToolExecutionContext(
             session_id=str(state.get("session_id") or ""),
             candidate_id=state.get("candidate_id"),
+            account_id=state.get("account_id"),
             is_authenticated=bool(state.get("is_authenticated", False)),
             actor_role=state.get("actor_role", "guest"),
             campus_scope=state.get("campus_scope", "all"),
+            school_scope=state.get("school_scope"),
             candidate_status=state.get("candidate_status", "ANONYMOUS"),
             case_owner=str(state.get("case_owner") or "JARVIS"),
             db=configurable.get("db"),
@@ -1085,10 +1091,16 @@ class VisionSupervisor:
             if not decision.allowed:
                 block_status: str = (
                     "BLOCKED_AUTH"
-                    if decision.action_prompt == "AUTH_REQUIRED"
+                    if (
+                        decision.action_prompt == "AUTH_REQUIRED"
+                        or decision.code == "login_required"
+                    )
                     else (
                         "BLOCKED_HITL"
-                        if decision.reason and "HITL" in decision.reason
+                        if (
+                            decision.code == "hitl_admission_forbidden"
+                            or (decision.reason and "HITL" in decision.reason)
+                        )
                         else "BLOCKED_RBAC"
                     )
                 )
@@ -1964,6 +1976,7 @@ class VisionSupervisor:
             "is_authenticated": turn_input.is_authenticated,
             "actor_role": turn_input.actor_role,
             "campus_scope": payload.campus_scope or "all",
+            "school_scope": turn_input.school_scope,
             "candidate_status": initial_status,
             "case_owner": turn_input.case_owner,
             "user_message": payload.message,
@@ -2252,13 +2265,17 @@ _default_vision_supervisor: VisionSupervisor | None = None
 
 
 def get_default_vision_supervisor() -> VisionSupervisor:
-    """Return the process-wide compiled `VisionSupervisor` singleton wired with SA-70 tools."""
+    """Return the process-wide `VisionSupervisor` singleton wired with SA-70 tools & SA-71 guard."""
     global _default_vision_supervisor
     if _default_vision_supervisor is None:
-        from app.services.agent_tools_service import get_default_tool_dispatcher
+        from app.services.agent_tools_service import (
+            get_default_action_guard,
+            get_default_tool_dispatcher,
+        )
 
         _default_vision_supervisor = VisionSupervisor(
             tool_dispatcher=get_default_tool_dispatcher(),
+            action_guard=get_default_action_guard(),
         )
     return _default_vision_supervisor
 
