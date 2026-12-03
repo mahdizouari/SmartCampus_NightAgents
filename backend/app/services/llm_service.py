@@ -1186,6 +1186,82 @@ async def _call_openai_compatible_api(
     return reply_text, model_used
 
 
+async def _call_openai_compatible_with_tools(
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]],
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    tool_choice: str | dict[str, Any] = "auto",
+) -> tuple[str, list[dict[str, Any]], str]:
+    """Call OpenAI-compatible `/chat/completions` with `tools` (Ollama / Groq / vLLM — SA-70).
+
+    Returns `(content_text, tool_calls, model_used)` where `tool_calls` is a list of raw
+    OpenAI-formatted tool call dicts (`{"id": ..., "type": "function", "function": {...}}`).
+    """
+    base_url = settings.LLM_BASE_URL.rstrip("/")
+    url = f"{base_url}/chat/completions"
+
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if settings.LLM_API_KEY:
+        headers["Authorization"] = f"Bearer {settings.LLM_API_KEY}"
+
+    outgoing_messages = [dict(m) for m in messages]
+    request_body: dict[str, Any] = {
+        "model": settings.LLM_MODEL,
+        "messages": outgoing_messages,
+        "tools": tools,
+        "tool_choice": tool_choice,
+        "temperature": 0.0 if temperature is None else temperature,
+        "max_tokens": 256 if max_tokens is None else max_tokens,
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+            resp = await client.post(url, headers=headers, json=request_body)
+    except httpx.TimeoutException as exc:
+        logger.warning("LLM tool-calling request timed out: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="The LLM tool-calling request timed out.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        logger.warning("LLM tool-calling HTTP transport error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Unable to reach the configured LLM provider for tool calling.",
+        ) from exc
+
+    if resp.status_code != 200:
+        logger.warning(
+            "LLM tool-calling provider returned HTTP %s: %s",
+            resp.status_code,
+            resp.text[:200],
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"LLM tool-calling returned error status {resp.status_code}.",
+        )
+
+    try:
+        data = resp.json()
+        message = data["choices"][0]["message"]
+        raw_content = str(message.get("content") or "").strip()
+        content_text = (
+            raw_content if settings.LLM_ENABLE_THINKING else _strip_thinking_tags(raw_content)
+        )
+        raw_tool_calls = message.get("tool_calls") or []
+        parsed_calls = [dict(c) for c in raw_tool_calls if isinstance(c, dict)]
+        model_used = str(data.get("model") or settings.LLM_MODEL)
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Malformed tool-calling response payload received from LLM provider.",
+        ) from exc
+
+    return content_text, parsed_calls, model_used
+
+
 async def generate_chat_reply(
     payload: ChatMessageRequest,
     *,

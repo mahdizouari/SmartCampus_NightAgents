@@ -1,0 +1,2474 @@
+"""Agentic Tool Registry, Typed Pydantic Schemas, Selection & Dispatcher (SA-70 / GitHub #66).
+
+Implements `ToolDispatcherProtocol` for the **VISION** LangGraph supervisor:
+- Registers all 12 canonical VISION sub-agent tools (`1.2_Librarian` RAG & catalog,
+  `1.3_Gatekeeper` deterministic eligibility rules, `1.4_Reader` VLM transcript status,
+  `1.5_Advisor` transparent compatibility scoring, `1.6_Registrar` pre-inscription / QCM /
+  read-only `core.slot` availability lookup).
+- Strictly validates every tool input and output using Pydantic v2 schemas.
+- Exports OpenAI-compatible JSON Schema tool definitions (`to_openai_tools`) for local-first
+  function calling (`aya-expanse:8b`, Groq, vLLM, or any OpenAI-compatible server) with
+  multilingual (FR, Fusha, Derja, Arabizi) deterministic fallback tool selection.
+
+Non-negotiable SmartCampus AI (SC V3) invariants:
+- Humans decide admissions (HITL): no tool may set `ADMITTED`, `WAITLIST`, or `REJECTED`.
+- Zero hallucinated program facts: fees, prerequisites, and catalog tracks come strictly from
+  PostgreSQL (`core.program*`) or `knowledge.chunks` RAG retrieval, never hardcoded figures.
+- Strict VISION <-> JARVIS decoupling: `list_available_slots_tool` performs a read-only SQL
+  query on `core.slot` without importing JARVIS scheduling workers or booking mutators.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.models.catalog import Program, ProgramPrerequisite
+from app.models.users import Candidate, CandidateDocument, CandidateProfile, DeclaredGrade
+from app.schemas.agent import (
+    AgentToolSpec,
+    CampusScope,
+    OutboxHandoffSpec,
+    SchoolCodeLower,
+    ToolExecutionContext,
+    ToolExecutionResult,
+    ToolPermissionLevel,
+    assert_vision_status_transition_allowed,
+)
+from app.schemas.catalog import DegreeLevel, EntryTrack
+from app.schemas.chat import ActionPrompt, ChatCitation, CragStatus, VisionSubAgent
+from app.services import catalog_service, rag_retrieval_service
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Canonical Program Code Aliases (verified against core.program / seed_db.py)
+# ---------------------------------------------------------------------------
+
+_PROGRAM_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:iit-ing-glid|glid|g[ée]nie\s+logiciel)\b", re.IGNORECASE), "IIT-ING-GLID"),
+    (
+        re.compile(r"\b(?:iit-ing-arsi|arsi|cybers[ée]curit[ée]|r[ée]seaux)\b", re.IGNORECASE),
+        "IIT-ING-ARSI",
+    ),
+    (
+        re.compile(
+            r"\b(?:iit-ing-dsia|dsia|sdia|data\s+science|science\s+des\s+donn[ée]es|"
+            r"intelligence\s+artificielle)\b",
+            re.IGNORECASE,
+        ),
+        "IIT-ING-DSIA",
+    ),
+    (
+        re.compile(r"\b(?:iit-ing-meca|g[ée]nie\s+m[ée]canique|m[ée]canique|meca)\b", re.I),
+        "IIT-ING-MECA",
+    ),
+    (
+        re.compile(r"\b(?:iit-ing-indus|g[ée]nie\s+industriel|industriel|indus)\b", re.IGNORECASE),
+        "IIT-ING-INDUS",
+    ),
+    (
+        re.compile(r"\b(?:iit-ing-ener|g[ée]nie\s+[ée]nerg[ée]tique|[ée]nerg[ée]tique)\b", re.I),
+        "IIT-ING-ENER",
+    ),
+    (re.compile(r"\b(?:iit-ing-civil|g[ée]nie\s+civil|civil)\b", re.IGNORECASE), "IIT-ING-CIVIL"),
+    (
+        re.compile(r"\b(?:iit-prepa|pr[ée]pa|pr[ée]paratoire)\b|بريبا|تحضيري", re.IGNORECASE),
+        "IIT-PREPA",
+    ),
+    (
+        re.compile(r"\b(?:iit-lic-info|licence\s+(?:en\s+)?(?:sciences\s+de\s+l['’])?info)", re.I),
+        "IIT-LIC-INFO",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-lic-business|administration\s+des\s+affaires|licence\s+business)\b", re.I
+        ),
+        "ISB-LIC-BUSINESS",
+    ),
+    (
+        re.compile(r"\b(?:isb-lic-finance|finance|comptabilit[ée])\b|مالية|محاسبة", re.IGNORECASE),
+        "ISB-LIC-FINANCE",
+    ),
+    (
+        re.compile(r"\b(?:isb-lic-marketing|marketing)\b|تسويق", re.IGNORECASE),
+        "ISB-LIC-MARKETING",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-mgmt|master\s+management|management\s+strat[ée]gique)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MGMT",
+    ),
+    (
+        re.compile(
+            r"\b(?:isa-lic-design|architecture\s+d['’]int[ée]rieur|design\s+d['’]espace)\b",
+            re.IGNORECASE,
+        ),
+        "ISA-LIC-DESIGN",
+    ),
+    (
+        re.compile(r"\b(?:isa-archi-2|deuxi[èe]me\s+cycle\s+architecture)\b", re.IGNORECASE),
+        "ISA-ARCHI-2",
+    ),
+    (
+        re.compile(r"\b(?:isa-archi-1|architecture)\b|هندسة\s+معمارية|عمارة", re.IGNORECASE),
+        "ISA-ARCHI-1",
+    ),
+)
+
+_AVERAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:moyenne|note|score|avg|mo3adel|معدل)\s*(?:de|d['’]|:|est\s+de|=|est)?\s*"
+        r"(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*/\s*20)?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(\d{1,2}(?:[.,]\d{1,2})?)\s*/\s*20\b"),
+)
+
+_COMPARISON_CUES_RE = re.compile(
+    r"\b(?:compar\w*|diff[ée]rence|versus|vs\.?|plut[ôo]t\s+que|ou\s+bien)\b|الفرق|مقارنة",
+    re.IGNORECASE,
+)
+_CATALOG_LIST_CUES_RE = re.compile(
+    r"\b(?:liste\s+des?\s+(?:fili[èe]res?|formations?|programmes?)|catalogue|"
+    r"toutes\s+les\s+(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?))\b|"
+    r"قائمة\s+(?:الشعب|التخصصات|التكوينات)",
+    re.IGNORECASE,
+)
+_FEE_OR_PREREQ_CUES_RE = re.compile(
+    r"\b(?:frais|tarif|prix|co[ûu]t|scolarit[ée]|pr[ée]requis|conditions?\s+d['’]acc[èe]s|"
+    r"9adech|gaddech)\b|قداش|معاليم|مصاريف|شروط",
+    re.IGNORECASE,
+)
+_SLOT_CUES_RE = re.compile(
+    r"\b(?:cr[ée]neau\w*|slot\w*|rendez-vous|rdv|entretien|disponibilit[ée]s?)\b|"
+    r"موعد|مواعيد|رونديفو|مقابلة",
+    re.IGNORECASE,
+)
+_QCM_CUES_RE = re.compile(r"\b(?:qcm|quiz|questionnaire|test\s+d['’]orientation)\b|اختبار", re.I)
+_SUBMIT_CUES_RE = re.compile(
+    r"\b(?:soumettre|valider\s+(?:ma\s+)?pr[ée]inscription|confirmer\s+(?:ma\s+)?pr[ée]inscription|"
+    r"envoyer\s+(?:mon\s+)?dossier)\b|تأكيد\s+التسجيل|إرسال\s+الملف",
+    re.IGNORECASE,
+)
+
+# Interest domain keywords for pure-code academic compatibility scoring (no demographic features)
+_INTEREST_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "software": (
+        "logiciel",
+        "software",
+        "développement",
+        "developpement",
+        "web",
+        "mobile",
+        "glid",
+        "code",
+        "programmation",
+        "برمجة",
+        "إعلامية",
+        "informatique",
+    ),
+    "data_ai": (
+        "data",
+        "ia",
+        "ai",
+        "intelligence artificielle",
+        "machine learning",
+        "sdia",
+        "dsia",
+        "données",
+        "donnees",
+        "ذكاء",
+        "بيانات",
+    ),
+    "networks_security": (
+        "réseau",
+        "reseau",
+        "réseaux",
+        "reseaux",
+        "cybersécurité",
+        "cybersecurite",
+        "sécurité",
+        "securite",
+        "cloud",
+        "arsi",
+        "شبكات",
+        "سيبراني",
+    ),
+    "mechanical_industrial": (
+        "mécanique",
+        "mecanique",
+        "industriel",
+        "production",
+        "mécatronique",
+        "mecatronique",
+        "robotique",
+        "ميكانيك",
+        "صناعية",
+    ),
+    "civil_energy": (
+        "civil",
+        "bâtiment",
+        "batiment",
+        "construction",
+        "énergie",
+        "energie",
+        "énergétique",
+        "energetique",
+        "environnement",
+        "مدنية",
+        "طاقة",
+    ),
+    "business_finance": (
+        "business",
+        "gestion",
+        "management",
+        "finance",
+        "comptabilité",
+        "comptabilite",
+        "marketing",
+        "commerce",
+        "économie",
+        "economie",
+        "مالية",
+        "تسيير",
+        "تسويق",
+        "بيزنس",
+    ),
+    "architecture_design": (
+        "architecture",
+        "architecte",
+        "design",
+        "intérieur",
+        "interieur",
+        "urbanisme",
+        "عمارة",
+        "معمارية",
+    ),
+}
+
+
+def _normalize_school_code(value: str | None) -> SchoolCodeLower | None:
+    if not value:
+        return None
+    cleaned = value.strip().lower()
+    if cleaned in {"iit", "isb", "isa"}:
+        return cleaned  # type: ignore[return-value]
+    return None
+
+
+def _is_async_db_session(db: Any) -> bool:
+    """Return True only when db looks like a real SQLAlchemy AsyncSession (or async double)."""
+    return isinstance(db, AsyncSession) or callable(getattr(db, "execute", None))
+
+
+def _extract_program_codes_from_text(text_val: str) -> list[str]:
+    found: list[str] = []
+    for pattern, code in _PROGRAM_ALIAS_PATTERNS:
+        if pattern.search(text_val) and code not in found:
+            found.append(code)
+    return found
+
+
+def _extract_school_from_text(
+    text_val: str,
+    fallback_scope: str | None = None,
+) -> SchoolCodeLower | None:
+    lower = text_val.lower()
+    if re.search(r"\biit\b", lower) or "المعهد الدولي للتكنولوجيا" in text_val:
+        return "iit"
+    if re.search(r"\bisb\b", lower) or "مدرسة الأعمال" in text_val:
+        return "isb"
+    if re.search(r"\bisa\b", lower) or "الهندسة المعمارية" in text_val:
+        return "isa"
+    return _normalize_school_code(fallback_scope)
+
+
+def _extract_average_from_text(text_val: str) -> float | None:
+    for pattern in _AVERAGE_PATTERNS:
+        match = pattern.search(text_val)
+        if match:
+            raw = match.group(1).replace(",", ".")
+            try:
+                val = float(raw)
+                if 0.0 <= val <= 20.0:
+                    return round(val, 2)
+            except ValueError:
+                continue
+    return None
+
+
+def _extract_entry_track_from_text(
+    text_val: str,
+    declared_facts: dict[str, Any] | None = None,
+    target_program_codes: list[str] | None = None,
+) -> EntryTrack | None:
+    facts = declared_facts or {}
+    edu_fact = str(facts.get("current_education_level") or "").lower()
+    lower = text_val.lower()
+    combined = f"{lower} {edu_fact}"
+
+    # Check explicit higher-diploma tracks first (passerelle / licence L3)
+    if any(k in combined for k in ("passerelle", "bac+3", "باك+3", "باسرال")):
+        return "passerelle"
+    if any(k in combined for k in ("licence", "l3", "ليسونس", "إجازة", "اجازة")) and not (
+        re.search(r"\b(?:pour|intégrer|entrer\s+en)\s+(?:la\s+)?licence\b", lower)
+    ):
+        return "licence"
+
+    has_bac = any(k in combined for k in ("bac", "bachelier", "بكالوريا", "باك"))
+    has_prepa = any(k in combined for k in ("prépa", "prepa", "prepa_2", "بريبا", "تحضيرية"))
+
+    # If the user explicitly declares a Bac OR targets IIT-PREPA, entry track is "bac"
+    # (students enter Prépa from Bac, not from Prépa).
+    targets_only_prepa = bool(target_program_codes) and target_program_codes == ["IIT-PREPA"]
+    if has_bac and (
+        not has_prepa
+        or (target_program_codes and "IIT-PREPA" in target_program_codes)
+        or bool(
+            re.search(
+                r"(?:à\s+la|en|pour\s+la?|intégrer\s+la?)\s+pr[ée]pa|في\s+ال?بريبا",
+                lower,
+            )
+        )
+    ):
+        return "bac"
+    if has_prepa and not targets_only_prepa:
+        return "prepa"
+    if has_bac:
+        return "bac"
+    return None
+
+
+def _keyword_matches_text(keyword: str, text_lower: str) -> bool:
+    """Match Latin keywords on whole-word boundaries (prevents 'ia'/'ai' substring collisions)."""
+    if any("\u0600" <= ch <= "\u06ff" for ch in keyword):
+        return keyword in text_lower
+    return bool(re.search(rf"(?<![a-z0-9à-ÿ]){re.escape(keyword)}(?![a-z0-9à-ÿ])", text_lower))
+
+
+def _extract_interests_from_text(
+    text_val: str,
+    declared_facts: dict[str, Any] | None = None,
+) -> list[str]:
+    facts = declared_facts or {}
+    parts = [text_val]
+    for key in ("current_specialty", "bac_section", "interests", "preferred_domains"):
+        val = facts.get(key)
+        if isinstance(val, str):
+            parts.append(val)
+        elif isinstance(val, list):
+            parts.extend(str(item) for item in val)
+    blob = " ".join(parts).lower()
+    matched: list[str] = []
+    for domain, keywords in _INTEREST_KEYWORDS.items():
+        if any(_keyword_matches_text(kw, blob) for kw in keywords):
+            matched.append(domain)
+    return matched
+
+
+def _safe_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return round(float(val), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+_STAFF_ROLES: frozenset[str] = frozenset({"responsable", "rh", "direction", "admin"})
+
+
+def _assert_candidate_self_or_staff(
+    requested_candidate_id: str | None,
+    context: ToolExecutionContext,
+) -> None:
+    """Defense-in-depth anti-IDOR guard inside candidate-scoped tool handlers."""
+    if not requested_candidate_id or context.actor_role in _STAFF_ROLES:
+        return
+    if context.candidate_id is None or str(requested_candidate_id) != str(context.candidate_id):
+        raise PermissionError(
+            "Anti-IDOR violation: candidates may only access their own candidate dossier."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Typed Pydantic v2 Tool Input / Output Schemas (All 12 Canonical VISION Tools)
+# ---------------------------------------------------------------------------
+
+
+class _StrictToolBase(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+
+# 1. rag_hybrid_search_tool (1.2_Librarian)
+class RagHybridSearchInput(_StrictToolBase):
+    query: str = Field(..., min_length=1, max_length=2000)
+    campus_scope: CampusScope = "all"
+    category: str | None = Field(default=None, max_length=64)
+    top_k: int = Field(default=5, ge=1, le=20)
+    min_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    include_nau_common: bool = True
+
+
+class RagSearchHitSummary(_StrictToolBase):
+    chunk_id: str
+    document_id: str
+    source_document: str
+    document_code: str
+    school_code: str
+    section_ref: str | None = None
+    page_number: int | None = None
+    snippet: str
+    score: float = Field(ge=0.0, le=1.0)
+
+
+class RagHybridSearchOutput(_StrictToolBase):
+    query: str
+    normalized_query: str
+    campus_scope: str
+    crag_status: CragStatus
+    has_grounding: bool
+    total_candidates: int = Field(default=0, ge=0)
+    hits: list[RagSearchHitSummary] = Field(default_factory=list)
+
+
+# 2. list_school_programs_tool (1.2_Librarian, 1.5_Advisor)
+class ListSchoolProgramsInput(_StrictToolBase):
+    school_code: SchoolCodeLower | None = None
+    degree_level: DegreeLevel | None = None
+    search: str | None = Field(default=None, max_length=120)
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+class ProgramSummaryToolItem(_StrictToolBase):
+    code: str
+    school_code: SchoolCodeLower
+    title: str
+    degree_level: DegreeLevel
+    degree_title: str
+    duration_years: int
+    source_document: str
+
+
+class ListSchoolProgramsOutput(_StrictToolBase):
+    total: int = Field(default=0, ge=0)
+    school_filter: SchoolCodeLower | None = None
+    programs: list[ProgramSummaryToolItem] = Field(default_factory=list)
+    database_available: bool = True
+
+
+# 3. get_program_details_tool (1.2_Librarian, 1.5_Advisor)
+class GetProgramDetailsInput(_StrictToolBase):
+    program_identifier: str = Field(..., min_length=2, max_length=100)
+
+
+class PrerequisiteToolItem(_StrictToolBase):
+    entry_track: EntryTrack
+    required_diploma: str
+    min_average: float | None = Field(default=None, ge=0.0, le=20.0)
+    notes: str = ""
+    source_document: str
+
+
+class FeeToolItem(_StrictToolBase):
+    academic_year: str
+    tuition_amount: float = Field(ge=0.0)
+    currency: str
+    payment_schedule: str = ""
+    is_current_valid: bool = True
+    source_document: str
+
+
+class GetProgramDetailsOutput(_StrictToolBase):
+    found: bool
+    program: ProgramSummaryToolItem | None = None
+    description: str = ""
+    study_modes: list[str] = Field(default_factory=list)
+    prerequisites: list[PrerequisiteToolItem] = Field(default_factory=list)
+    fees: list[FeeToolItem] = Field(default_factory=list)
+    active_campaign_count: int = Field(default=0, ge=0)
+    message: str | None = None
+
+
+# 4. compare_programs_tool (1.2_Librarian, 1.5_Advisor)
+class CompareProgramsInput(_StrictToolBase):
+    program_codes: list[str] = Field(..., min_length=2, max_length=4)
+
+
+class ComparedProgramItem(_StrictToolBase):
+    program: ProgramSummaryToolItem
+    prerequisites: list[PrerequisiteToolItem] = Field(default_factory=list)
+    fees: list[FeeToolItem] = Field(default_factory=list)
+
+
+class CompareProgramsOutput(_StrictToolBase):
+    count: int = Field(default=0, ge=0)
+    programs: list[ComparedProgramItem] = Field(default_factory=list)
+    missing_codes: list[str] = Field(default_factory=list)
+
+
+# 5. get_program_prerequisites_and_fees_tool (1.2_Librarian, 1.3_Gatekeeper, 1.5_Advisor)
+class GetProgramPrereqsFeesInput(_StrictToolBase):
+    program_identifier: str = Field(..., min_length=2, max_length=100)
+    entry_track: EntryTrack | None = None
+    academic_year: str | None = Field(default=None, max_length=16)
+
+
+class GetProgramPrereqsFeesOutput(_StrictToolBase):
+    found: bool
+    program_code: str | None = None
+    program_title: str | None = None
+    school_code: SchoolCodeLower | None = None
+    prerequisites: list[PrerequisiteToolItem] = Field(default_factory=list)
+    fees: list[FeeToolItem] = Field(default_factory=list)
+    note: str | None = None
+
+
+# 6. evaluate_eligibility_tool (1.3_Gatekeeper)
+class EvaluateEligibilityInput(_StrictToolBase):
+    entry_track: EntryTrack | None = None
+    declared_average: float | None = Field(default=None, ge=0.0, le=20.0)
+    bac_section: str | None = Field(default=None, max_length=80)
+    current_specialty: str | None = Field(default=None, max_length=120)
+    school_code: SchoolCodeLower | None = None
+    target_program_code: str | None = Field(default=None, max_length=64)
+
+
+class ProgramEligibilityAssessment(_StrictToolBase):
+    program_code: str
+    program_title: str
+    school_code: SchoolCodeLower
+    entry_track: EntryTrack
+    verdict: Literal[
+        "ELIGIBLE",
+        "BORDERLINE_CONFIRM_RESPONSABLE",
+        "INELIGIBLE",
+        "MISSING_PROFILE_INFO",
+    ]
+    min_average_required: float | None = None
+    candidate_average: float | None = None
+    reason: str
+    source_document: str
+
+
+class EvaluateEligibilityOutput(_StrictToolBase):
+    overall_verdict: Literal[
+        "ELIGIBLE",
+        "BORDERLINE_CONFIRM_RESPONSABLE",
+        "INELIGIBLE",
+        "MISSING_PROFILE_INFO",
+    ]
+    assessments: list[ProgramEligibilityAssessment] = Field(default_factory=list)
+    missing_fields: list[str] = Field(default_factory=list)
+    hitl_note: str = (
+        "Pré-vérification réglementaire indicative uniquement : seule la commission humaine "
+        "et le NAU Responsable statuent sur l'admission."
+    )
+
+
+# 7. get_transcript_extraction_status_tool (1.4_Reader — AUTH_READ)
+class GetTranscriptStatusInput(_StrictToolBase):
+    candidate_id: str | None = Field(default=None, max_length=64)
+
+
+class TranscriptDocumentStatusItem(_StrictToolBase):
+    document_id: str
+    document_type: str
+    verification_status: str
+    min_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    needs_manual_review: bool = False
+    uploaded_at: str | None = None
+
+
+class GetTranscriptStatusOutput(_StrictToolBase):
+    candidate_id: str | None = None
+    has_uploaded_transcript: bool = False
+    documents: list[TranscriptDocumentStatusItem] = Field(default_factory=list)
+    declared_grades_count: int = Field(default=0, ge=0)
+    needs_confirmation: bool = False
+    action_prompt: ActionPrompt | None = None
+
+
+# 8. compute_compatibility_score_tool (1.5_Advisor — code+LLM)
+class ComputeCompatibilityInput(_StrictToolBase):
+    school_code: SchoolCodeLower | None = None
+    entry_track: EntryTrack | None = None
+    declared_average: float | None = Field(default=None, ge=0.0, le=20.0)
+    interests: list[str] = Field(default_factory=list, max_length=10)
+    top_n: int = Field(default=3, ge=1, le=5)
+
+
+class CompatibilityRecommendationItem(_StrictToolBase):
+    program_code: str
+    program_title: str
+    school_code: SchoolCodeLower
+    degree_level: DegreeLevel
+    compatibility_score: float = Field(ge=0.0, le=100.0)
+    academic_fit_score: float = Field(ge=0.0, le=100.0)
+    interest_fit_score: float = Field(ge=0.0, le=100.0)
+    rationale: str
+    source_document: str
+
+
+class ComputeCompatibilityOutput(_StrictToolBase):
+    recommendations: list[CompatibilityRecommendationItem] = Field(default_factory=list)
+    criteria_used: list[str] = Field(
+        default_factory=lambda: [
+            "adéquation_parcours_académique",
+            "moyenne_déclarée",
+            "centres_d_intérêt_déclarés",
+        ]
+    )
+    bias_guard_note: str = (
+        "Score déterministe calculé uniquement sur des critères académiques et les intérêts "
+        "déclarés (aucune variable démographique)."
+    )
+
+
+# 9. prefill_preinscription_tool (1.6_Registrar — AUTH_READ)
+class PrefillPreinscriptionInput(_StrictToolBase):
+    candidate_id: str | None = Field(default=None, max_length=64)
+    target_program_code: str | None = Field(default=None, max_length=64)
+    school_code: SchoolCodeLower | None = None
+
+
+class PrefillPreinscriptionOutput(_StrictToolBase):
+    candidate_id: str | None = None
+    candidate_status: str
+    school_code: SchoolCodeLower | None = None
+    target_program_code: str | None = None
+    target_program_title: str | None = None
+    current_education_level: str | None = None
+    current_specialty: str | None = None
+    declared_overall_avg: float | None = None
+    has_uploaded_transcript: bool = False
+    missing_requirements: list[str] = Field(default_factory=list)
+    ready_for_confirmation: bool = False
+
+
+# 10. submit_preinscription_tool (1.6_Registrar — AUTH_STATE_CHANGE)
+class SubmitPreinscriptionInput(_StrictToolBase):
+    candidate_id: str | None = Field(default=None, max_length=64)
+    school_code: SchoolCodeLower
+    program_code: str = Field(..., min_length=2, max_length=64)
+    consent_granted: bool = False
+    confirmed: bool = False
+
+
+class SubmitPreinscriptionOutput(_StrictToolBase):
+    submitted: bool
+    requires_hitl_confirmation: bool = False
+    candidate_status: str
+    school_code: SchoolCodeLower
+    program_code: str
+    outbox_event_type: str | None = None
+    message: str
+
+
+# 11. start_qcm_session_tool (1.6_Registrar — AUTH_STATE_CHANGE)
+class StartQcmSessionInput(_StrictToolBase):
+    candidate_id: str | None = Field(default=None, max_length=64)
+    school_code: SchoolCodeLower | None = None
+    program_code: str | None = Field(default=None, max_length=64)
+    question_count: int = Field(default=8, ge=5, le=10)
+
+
+class StartQcmSessionOutput(_StrictToolBase):
+    qcm_session_id: str
+    status: Literal["READY", "PENDING_PROGRAM_SELECTION"]
+    school_code: SchoolCodeLower | None = None
+    program_code: str | None = None
+    question_count: int = Field(ge=5, le=10)
+    hitl_note: str = (
+        "Ce QCM court (5–10 questions) alimente la fiche de synthèse d'entretien ; "
+        "il ne prononce aucune décision d'admission."
+    )
+
+
+# 12. list_available_slots_tool (1.6_Registrar — AUTH_READ, read-only core.slot lookup)
+class ListAvailableSlotsInput(_StrictToolBase):
+    school_code: SchoolCodeLower | None = None
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class AvailableSlotToolItem(_StrictToolBase):
+    slot_id: str
+    school_code: SchoolCodeLower
+    start_time: str
+    end_time: str
+    room_or_link: str | None = None
+    status: str = "FREE"
+
+
+class ListAvailableSlotsOutput(_StrictToolBase):
+    school_filter: SchoolCodeLower | None = None
+    total_available: int = Field(default=0, ge=0)
+    slots: list[AvailableSlotToolItem] = Field(default_factory=list)
+    note: str = (
+        "Créneaux libres consultés en lecture seule ; la réservation définitive et les rappels "
+        "sont pris en charge de manière asynchrone après soumission du dossier."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Selected Tool Call & Registered Tool Definitions
+# ---------------------------------------------------------------------------
+
+
+class SelectedToolCall(BaseModel):
+    """Single selected tool call produced by OpenAI tool calling or deterministic routing."""
+
+    tool_name: str = Field(..., min_length=2, max_length=100)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    selection_source: Literal["llm_tool_call", "deterministic_router", "explicit_request"] = (
+        "deterministic_router"
+    )
+    call_id: str | None = None
+
+
+@dataclass
+class _ToolHandlerOutcome:
+    output: BaseModel
+    citations: list[ChatCitation]
+    source_attribution: str | None = None
+    action_prompt: ActionPrompt | None = None
+
+
+ToolHandlerFn = Callable[[Any, ToolExecutionContext], Awaitable[_ToolHandlerOutcome]]
+
+
+@dataclass
+class RegisteredTool:
+    """Bundled tool specification, Pydantic I/O contracts, and async execution handler."""
+
+    spec: AgentToolSpec
+    input_model: type[BaseModel]
+    output_model: type[BaseModel]
+    handler: ToolHandlerFn
+
+    def to_openai_tool_definition(self) -> dict[str, Any]:
+        """Serialize into OpenAI / Ollama `/chat/completions` `tools` JSON Schema format."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.spec.name,
+                "description": self.spec.description,
+                "parameters": self.input_model.model_json_schema(),
+            },
+        }
+
+
+# ---------------------------------------------------------------------------
+# Concrete Tool Handlers (Backed by SA-21 Catalog, SA-61 RAG & PostgreSQL 16)
+# ---------------------------------------------------------------------------
+
+
+def _program_to_tool_summary(prog: Program) -> ProgramSummaryToolItem:
+    return ProgramSummaryToolItem(
+        code=prog.code,
+        school_code=prog.school_code,  # type: ignore[arg-type]
+        title=prog.title,
+        degree_level=prog.degree_level,  # type: ignore[arg-type]
+        degree_title=prog.degree_title,
+        duration_years=int(prog.duration_years),
+        source_document=prog.source_document,
+    )
+
+
+def _program_citation(prog: ProgramSummaryToolItem, snippet: str) -> ChatCitation:
+    return ChatCitation(
+        id=f"catalog-{prog.code.lower()}",
+        documentTitle=f"{prog.title} ({prog.code})",
+        source_document=prog.source_document or f"Catalogue PostgreSQL NAU — {prog.code}",
+        school=prog.school_code.upper(),
+        school_code=prog.school_code,
+        program=prog.code,
+        section=prog.degree_title,
+        section_ref=prog.degree_title,
+        snippet=snippet[:400],
+        chunk_id=f"catalog-{prog.code.lower()}",
+    )
+
+
+async def _handle_rag_hybrid_search(
+    params: RagHybridSearchInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    if context.db is None:
+        out = RagHybridSearchOutput(
+            query=params.query,
+            normalized_query=params.query,
+            campus_scope=params.campus_scope,
+            crag_status="NO_MATCH",
+            has_grounding=False,
+            total_candidates=0,
+            hits=[],
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="knowledge.chunks (PostgreSQL pgvector + FTS)",
+        )
+
+    res = await rag_retrieval_service.search_knowledge_base(
+        context.db,
+        query=params.query,
+        campus_scope=params.campus_scope,
+        category=params.category,
+        top_k=params.top_k,
+        min_score=params.min_score,
+        include_nau_common=params.include_nau_common,
+    )
+    from app.services import rag_qa_service
+
+    insufficient_grounding = (
+        not res.hits
+        or res.crag_status == "NO_MATCH"
+        or not rag_qa_service.has_sufficient_concept_grounding(params.query, res)
+    )
+    if insufficient_grounding:
+        out = RagHybridSearchOutput(
+            query=res.query,
+            normalized_query=res.normalized_query,
+            campus_scope=res.campus_scope,
+            crag_status="NO_MATCH",
+            has_grounding=False,
+            total_candidates=res.total_candidates,
+            hits=[],
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="knowledge.chunks (SA-61 Hybrid RAG)",
+        )
+    hit_items: list[RagSearchHitSummary] = []
+    citations: list[ChatCitation] = []
+    for hit in res.hits:
+        hit_items.append(
+            RagSearchHitSummary(
+                chunk_id=str(hit.chunk_id),
+                document_id=str(hit.document_id),
+                source_document=hit.source_document,
+                document_code=hit.document_code,
+                school_code=hit.school_code,
+                section_ref=hit.section_ref,
+                page_number=hit.page_number,
+                snippet=hit.snippet,
+                score=hit.score,
+            )
+        )
+        citations.append(
+            ChatCitation(
+                id=str(hit.chunk_id),
+                documentTitle=hit.source_document,
+                source_document=hit.source_document,
+                document_id=str(hit.document_id),
+                school=hit.school_code.upper(),
+                school_code=hit.school_code,
+                section=hit.section_ref,
+                section_ref=hit.section_ref,
+                page=hit.page_number,
+                page_number=hit.page_number,
+                snippet=hit.snippet,
+                chunk_id=str(hit.chunk_id),
+                relevance_score=round(max(0.0, min(1.0, float(hit.score))), 4),
+            )
+        )
+
+    out = RagHybridSearchOutput(
+        query=res.query,
+        normalized_query=res.normalized_query,
+        campus_scope=res.campus_scope,
+        crag_status=res.crag_status,
+        has_grounding=res.has_grounding,
+        total_candidates=res.total_candidates,
+        hits=hit_items,
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=citations,
+        source_attribution="knowledge.chunks (SA-61 Hybrid RAG)",
+    )
+
+
+async def _handle_list_school_programs(
+    params: ListSchoolProgramsInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    school_filter = params.school_code or _normalize_school_code(context.campus_scope)
+    if context.db is None or not _is_async_db_session(context.db):
+        out = ListSchoolProgramsOutput(
+            total=0,
+            school_filter=school_filter,
+            programs=[],
+            database_available=False,
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="Catalogue PostgreSQL NAU — core.program",
+        )
+
+    total, rows = await catalog_service.list_programs(
+        context.db,
+        school_code=school_filter,
+        degree_level=params.degree_level,
+        search=params.search,
+        is_active=True,
+        limit=params.limit,
+    )
+    items = [_program_to_tool_summary(p) for p in rows]
+    citations = [
+        _program_citation(
+            item,
+            (
+                f"{item.title} ({item.school_code.upper()}, "
+                f"{item.degree_title}, {item.duration_years} ans)."
+            ),
+        )
+        for item in items[:5]
+    ]
+    out = ListSchoolProgramsOutput(
+        total=int(total),
+        school_filter=school_filter,
+        programs=items,
+        database_available=True,
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=citations,
+        source_attribution="Catalogue PostgreSQL NAU — core.program",
+    )
+
+
+async def _handle_get_program_details(
+    params: GetProgramDetailsInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    if context.db is None or not _is_async_db_session(context.db):
+        out = GetProgramDetailsOutput(
+            found=False,
+            message="Base de données catalogue indisponible pour cette requête.",
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="Catalogue PostgreSQL NAU — core.program",
+        )
+
+    try:
+        detail = await catalog_service.get_program_detail(
+            context.db,
+            params.program_identifier,
+            only_active=True,
+        )
+    except HTTPException as exc:
+        out = GetProgramDetailsOutput(found=False, message=str(exc.detail))
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="Catalogue PostgreSQL NAU — core.program",
+        )
+
+    prog_summary = ProgramSummaryToolItem(
+        code=detail.code,
+        school_code=detail.school_code,
+        title=detail.title,
+        degree_level=detail.degree_level,
+        degree_title=detail.degree_title,
+        duration_years=detail.duration_years,
+        source_document=detail.source_document,
+    )
+    prereqs = [
+        PrerequisiteToolItem(
+            entry_track=p.entry_track,
+            required_diploma=p.required_diploma,
+            min_average=_safe_float(p.min_average),
+            notes=p.notes,
+            source_document=p.source_document,
+        )
+        for p in detail.prerequisites
+    ]
+    fees = [
+        FeeToolItem(
+            academic_year=f.academic_year,
+            tuition_amount=float(f.tuition_amount),
+            currency=f.currency,
+            payment_schedule=f.payment_schedule,
+            is_current_valid=f.is_current_valid,
+            source_document=f.source_document,
+        )
+        for f in detail.fees
+    ]
+    snippet_parts = [
+        (
+            f"{prog_summary.title} ({prog_summary.school_code.upper()}, "
+            f"{prog_summary.duration_years} ans)."
+        )
+    ]
+    if detail.description:
+        snippet_parts.append(detail.description[:240])
+    out = GetProgramDetailsOutput(
+        found=True,
+        program=prog_summary,
+        description=detail.description,
+        study_modes=list(detail.study_modes),
+        prerequisites=prereqs,
+        fees=fees,
+        active_campaign_count=len(detail.active_campaigns),
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=[_program_citation(prog_summary, " ".join(snippet_parts))],
+        source_attribution=(
+            prog_summary.source_document or "Catalogue PostgreSQL NAU — core.program"
+        ),
+    )
+
+
+async def _handle_compare_programs(
+    params: CompareProgramsInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    if context.db is None or not _is_async_db_session(context.db):
+        out = CompareProgramsOutput(
+            count=0,
+            programs=[],
+            missing_codes=list(params.program_codes),
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="Catalogue PostgreSQL NAU — core.program",
+        )
+
+    compared = await catalog_service.compare_programs(context.db, params.program_codes)
+    found_codes: set[str] = set()
+    items: list[ComparedProgramItem] = []
+    citations: list[ChatCitation] = []
+    for item in compared:
+        found_codes.add(item.program.code.upper())
+        summary = ProgramSummaryToolItem(
+            code=item.program.code,
+            school_code=item.program.school_code,
+            title=item.program.title,
+            degree_level=item.program.degree_level,
+            degree_title=item.program.degree_title,
+            duration_years=item.program.duration_years,
+            source_document=item.program.source_document,
+        )
+        prereqs = [
+            PrerequisiteToolItem(
+                entry_track=p.entry_track,
+                required_diploma=p.required_diploma,
+                min_average=_safe_float(p.min_average),
+                notes=p.notes,
+                source_document=p.source_document,
+            )
+            for p in item.prerequisites
+        ]
+        fees = [
+            FeeToolItem(
+                academic_year=f.academic_year,
+                tuition_amount=float(f.tuition_amount),
+                currency=f.currency,
+                payment_schedule=f.payment_schedule,
+                is_current_valid=f.is_current_valid,
+                source_document=f.source_document,
+            )
+            for f in item.fees
+        ]
+        items.append(ComparedProgramItem(program=summary, prerequisites=prereqs, fees=fees))
+        citations.append(
+            _program_citation(
+                summary,
+                (
+                    f"Comparaison : {summary.title} "
+                    f"({summary.degree_title}, {summary.duration_years} ans)."
+                ),
+            )
+        )
+
+    missing = [c for c in params.program_codes if c.upper() not in found_codes]
+    out = CompareProgramsOutput(count=len(items), programs=items, missing_codes=missing)
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=citations,
+        source_attribution="Catalogue PostgreSQL NAU — core.program",
+    )
+
+
+async def _handle_get_program_prereqs_and_fees(
+    params: GetProgramPrereqsFeesInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    if context.db is None or not _is_async_db_session(context.db):
+        out = GetProgramPrereqsFeesOutput(
+            found=False,
+            note="Catalogue PostgreSQL indisponible pour consulter les prérequis et frais.",
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution=(
+                "Catalogue PostgreSQL NAU — core.program_prerequisite & core.program_fee"
+            ),
+        )
+
+    try:
+        prog = await catalog_service.get_program_by_id_or_code(
+            context.db,
+            params.program_identifier,
+            only_active=True,
+        )
+    except HTTPException as exc:
+        out = GetProgramPrereqsFeesOutput(found=False, note=str(exc.detail))
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution=(
+                "Catalogue PostgreSQL NAU — core.program_prerequisite & core.program_fee"
+            ),
+        )
+
+    raw_prereqs = await catalog_service.get_program_prerequisites(
+        context.db,
+        prog.id,
+        entry_track=params.entry_track,
+    )
+    raw_fees = await catalog_service.get_program_fees(
+        context.db,
+        prog.id,
+        academic_year=params.academic_year,
+    )
+    prereqs = [
+        PrerequisiteToolItem(
+            entry_track=p.entry_track,  # type: ignore[arg-type]
+            required_diploma=p.required_diploma,
+            min_average=_safe_float(p.min_average),
+            notes=p.notes,
+            source_document=p.source_document,
+        )
+        for p in raw_prereqs
+    ]
+    fees = [
+        FeeToolItem(
+            academic_year=f.academic_year,
+            tuition_amount=float(f.tuition_amount),
+            currency=f.currency,
+            payment_schedule=f.payment_schedule,
+            is_current_valid=True,
+            source_document=f.source_document,
+        )
+        for f in raw_fees
+    ]
+    prog_summary = _program_to_tool_summary(prog)
+    prereq_str = "; ".join(
+        f"{p.entry_track}: {p.required_diploma}"
+        + (f" (moyenne min. {p.min_average}/20)" if p.min_average is not None else "")
+        for p in prereqs[:3]
+    )
+    out = GetProgramPrereqsFeesOutput(
+        found=True,
+        program_code=prog.code,
+        program_title=prog.title,
+        school_code=prog.school_code,  # type: ignore[arg-type]
+        prerequisites=prereqs,
+        fees=fees,
+        note=(
+            "Tout frais ou seuil officiel doit être confirmé auprès du NAU Responsable "
+            "ou de la brochure officielle en vigueur."
+        ),
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=[
+            _program_citation(
+                prog_summary,
+                prereq_str or f"Prérequis & grille tarifaire DB pour {prog.title}.",
+            )
+        ],
+        source_attribution=prog.source_document or "Catalogue PostgreSQL NAU",
+    )
+
+
+async def _handle_evaluate_eligibility(
+    params: EvaluateEligibilityInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    missing: list[str] = []
+    if params.entry_track is None:
+        missing.append("entry_track")
+    if params.declared_average is None:
+        missing.append("declared_average")
+
+    if context.db is None or not _is_async_db_session(context.db):
+        out = EvaluateEligibilityOutput(
+            overall_verdict="MISSING_PROFILE_INFO" if missing else "BORDERLINE_CONFIRM_RESPONSABLE",
+            assessments=[],
+            missing_fields=missing,
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="Règles d'éligibilité NAU — core.program_prerequisite",
+        )
+
+    school_filter = params.school_code or _normalize_school_code(context.campus_scope)
+    stmt = (
+        select(Program, ProgramPrerequisite)
+        .join(ProgramPrerequisite, ProgramPrerequisite.program_id == Program.id)
+        .where(Program.is_active.is_(True))
+    )
+    if params.target_program_code:
+        stmt = stmt.where(Program.code == params.target_program_code)
+    elif school_filter:
+        stmt = stmt.where(Program.school_code == school_filter)
+    if params.entry_track:
+        stmt = stmt.where(ProgramPrerequisite.entry_track == params.entry_track)
+    stmt = stmt.order_by(Program.school_code.asc(), Program.code.asc()).limit(10)
+
+    rows = (await context.db.execute(stmt)).all()
+    if not rows:
+        out = EvaluateEligibilityOutput(
+            overall_verdict="MISSING_PROFILE_INFO" if missing else "BORDERLINE_CONFIRM_RESPONSABLE",
+            assessments=[],
+            missing_fields=missing,
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="Règles d'éligibilité NAU — core.program_prerequisite",
+        )
+
+    assessments: list[ProgramEligibilityAssessment] = []
+    citations: list[ChatCitation] = []
+    seen_citation_codes: set[str] = set()
+
+    for prog, prereq in rows:
+        min_avg = _safe_float(prereq.min_average)
+        cand_avg = params.declared_average
+
+        if cand_avg is None:
+            verdict: Literal[
+                "ELIGIBLE",
+                "BORDERLINE_CONFIRM_RESPONSABLE",
+                "INELIGIBLE",
+                "MISSING_PROFILE_INFO",
+            ] = "MISSING_PROFILE_INFO"
+            reason = (
+                f"Voie '{prereq.entry_track}' ({prereq.required_diploma}) identifiée ; "
+                "veuillez indiquer votre moyenne déclarée pour vérifier le seuil indicatif."
+            )
+        elif min_avg is None:
+            verdict = "BORDERLINE_CONFIRM_RESPONSABLE"
+            reason = (
+                f"Voie '{prereq.entry_track}' ({prereq.required_diploma}) soumise à étude "
+                "de dossier et confirmation du NAU Responsable."
+            )
+        elif cand_avg >= min_avg:
+            verdict = "ELIGIBLE"
+            reason = (
+                f"Moyenne déclarée ({cand_avg}/20) >= seuil indicatif ({min_avg}/20) "
+                f"pour la voie '{prereq.entry_track}' ({prereq.required_diploma})."
+            )
+        elif cand_avg >= max(0.0, min_avg - 1.0):
+            verdict = "BORDERLINE_CONFIRM_RESPONSABLE"
+            reason = (
+                f"Cas limite : moyenne déclarée ({cand_avg}/20) proche du seuil indicatif "
+                f"({min_avg}/20) — à confirmer par le NAU Responsable."
+            )
+        else:
+            verdict = "INELIGIBLE"
+            reason = (
+                f"Moyenne déclarée ({cand_avg}/20) inférieure au seuil indicatif ({min_avg}/20) "
+                f"pour la voie '{prereq.entry_track}' ; d'autres parcours restent envisageables."
+            )
+
+        assessments.append(
+            ProgramEligibilityAssessment(
+                program_code=prog.code,
+                program_title=prog.title,
+                school_code=prog.school_code,  # type: ignore[arg-type]
+                entry_track=prereq.entry_track,  # type: ignore[arg-type]
+                verdict=verdict,
+                min_average_required=min_avg,
+                candidate_average=cand_avg,
+                reason=reason,
+                source_document=prereq.source_document or prog.source_document,
+            )
+        )
+        if prog.code not in seen_citation_codes and len(citations) < 4:
+            seen_citation_codes.add(prog.code)
+            citations.append(
+                _program_citation(
+                    _program_to_tool_summary(prog),
+                    f"Prérequis ({prereq.entry_track}) : {prereq.required_diploma}"
+                    + (f" — seuil indicatif {min_avg}/20." if min_avg is not None else "."),
+                )
+            )
+
+    verdicts = {a.verdict for a in assessments}
+    if "ELIGIBLE" in verdicts:
+        overall: Literal[
+            "ELIGIBLE",
+            "BORDERLINE_CONFIRM_RESPONSABLE",
+            "INELIGIBLE",
+            "MISSING_PROFILE_INFO",
+        ] = "ELIGIBLE"
+    elif "BORDERLINE_CONFIRM_RESPONSABLE" in verdicts:
+        overall = "BORDERLINE_CONFIRM_RESPONSABLE"
+    elif "MISSING_PROFILE_INFO" in verdicts:
+        overall = "MISSING_PROFILE_INFO"
+    else:
+        overall = "INELIGIBLE"
+
+    out = EvaluateEligibilityOutput(
+        overall_verdict=overall,
+        assessments=assessments,
+        missing_fields=missing,
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=citations,
+        source_attribution="Règles d'éligibilité NAU — core.program_prerequisite",
+    )
+
+
+async def _handle_get_transcript_status(
+    params: GetTranscriptStatusInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    _assert_candidate_self_or_staff(params.candidate_id, context)
+    target_cand_id = context.candidate_id or params.candidate_id
+    if not target_cand_id or context.db is None or not _is_async_db_session(context.db):
+        out = GetTranscriptStatusOutput(
+            candidate_id=target_cand_id,
+            has_uploaded_transcript=False,
+            documents=[],
+            declared_grades_count=0,
+            needs_confirmation=False,
+            action_prompt="UPLOAD_RELEVE" if context.is_authenticated else "AUTH_REQUIRED",
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="core.document & core.declared_grades",
+            action_prompt=out.action_prompt,
+        )
+
+    try:
+        cand_uuid = uuid.UUID(str(target_cand_id))
+    except ValueError:
+        out = GetTranscriptStatusOutput(
+            candidate_id=target_cand_id,
+            has_uploaded_transcript=False,
+            action_prompt="UPLOAD_RELEVE",
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="core.document",
+            action_prompt="UPLOAD_RELEVE",
+        )
+
+    doc_stmt = (
+        select(CandidateDocument)
+        .where(CandidateDocument.candidate_id == cand_uuid)
+        .order_by(CandidateDocument.uploaded_at.desc())
+        .limit(5)
+    )
+    docs = list((await context.db.execute(doc_stmt)).scalars().all())
+    grade_count = int(
+        (
+            await context.db.scalar(
+                select(func.count())
+                .select_from(DeclaredGrade)
+                .where(DeclaredGrade.candidate_id == cand_uuid)
+            )
+        )
+        or 0
+    )
+
+    doc_items: list[TranscriptDocumentStatusItem] = []
+    needs_conf = False
+    for doc in docs:
+        conf = _safe_float(doc.min_confidence)
+        review_needed = (
+            doc.verification_status in {"PENDING", "MISMATCH_RH"}
+            or (conf is not None and conf < settings.VLM_CONFIDENCE_THRESHOLD)
+        )
+        if review_needed:
+            needs_conf = True
+        doc_items.append(
+            TranscriptDocumentStatusItem(
+                document_id=str(doc.id),
+                document_type=doc.type,
+                verification_status=doc.verification_status,
+                min_confidence=conf,
+                needs_manual_review=review_needed,
+                uploaded_at=doc.uploaded_at.isoformat() if doc.uploaded_at else None,
+            )
+        )
+
+    has_transcript = len(doc_items) > 0
+    action_prompt: ActionPrompt | None = (
+        "UPLOAD_RELEVE" if (not has_transcript or needs_conf) else None
+    )
+    out = GetTranscriptStatusOutput(
+        candidate_id=str(cand_uuid),
+        has_uploaded_transcript=has_transcript,
+        documents=doc_items,
+        declared_grades_count=grade_count,
+        needs_confirmation=needs_conf,
+        action_prompt=action_prompt,
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=[],
+        source_attribution="core.document & core.declared_grades",
+        action_prompt=action_prompt,
+    )
+
+
+async def _handle_compute_compatibility_score(
+    params: ComputeCompatibilityInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    if context.db is None or not _is_async_db_session(context.db):
+        out = ComputeCompatibilityOutput(recommendations=[])
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="score_compatibilite() — Catalogue PostgreSQL NAU",
+            action_prompt="CONFIRM_SHORTLIST",
+        )
+
+    school_filter = params.school_code or _normalize_school_code(context.campus_scope)
+    _, programs = await catalog_service.list_programs(
+        context.db,
+        school_code=school_filter,
+        is_active=True,
+        limit=30,
+    )
+    if not programs:
+        out = ComputeCompatibilityOutput(recommendations=[])
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="score_compatibilite() — Catalogue PostgreSQL NAU",
+        )
+
+    program_ids = [p.id for p in programs]
+    prereq_rows = list(
+        (
+            await context.db.execute(
+                select(ProgramPrerequisite).where(ProgramPrerequisite.program_id.in_(program_ids))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    prereqs_by_pid: dict[uuid.UUID, list[ProgramPrerequisite]] = {}
+    for pr in prereq_rows:
+        prereqs_by_pid.setdefault(pr.program_id, []).append(pr)
+
+    normalized_interests = [i.lower() for i in params.interests]
+    scored: list[tuple[float, CompatibilityRecommendationItem, Program]] = []
+
+    for prog in programs:
+        prog_prereqs = prereqs_by_pid.get(prog.id, [])
+        prog_blob = f"{prog.code} {prog.title} {prog.description} {prog.degree_title}".lower()
+
+        # 1. Academic fit (pure code, zero demographic bias)
+        academic_score = 60.0
+        track_matched = False
+        if params.entry_track:
+            matching_pr = [p for p in prog_prereqs if p.entry_track == params.entry_track]
+            if matching_pr:
+                track_matched = True
+                academic_score = 78.0
+                min_avgs = [
+                    float(p.min_average) for p in matching_pr if p.min_average is not None
+                ]
+                if params.declared_average is not None and min_avgs:
+                    req_min = min(min_avgs)
+                    if params.declared_average >= req_min:
+                        bonus = min(22.0, (params.declared_average - req_min) * 5.0 + 10.0)
+                        academic_score = min(100.0, 78.0 + bonus)
+                    elif params.declared_average >= req_min - 1.0:
+                        academic_score = 62.0
+                    else:
+                        academic_score = 35.0
+            else:
+                academic_score = 45.0
+        elif params.declared_average is not None:
+            academic_score = min(95.0, max(45.0, params.declared_average * 5.0))
+
+        # 2. Stated interest alignment (word-boundary keyword overlap on official program catalog)
+        title_blob = f"{prog.code} {prog.title}".lower()
+        if normalized_interests:
+            domain_scores: list[float] = []
+            for domain in normalized_interests:
+                kws = _INTEREST_KEYWORDS.get(domain, (domain,))
+                title_hits = sum(1 for kw in kws if _keyword_matches_text(kw, title_blob))
+                body_hits = sum(1 for kw in kws if _keyword_matches_text(kw, prog_blob))
+                if title_hits > 0:
+                    domain_scores.append(min(100.0, 88.0 + min(12.0, title_hits * 4.0)))
+                elif body_hits > 0:
+                    domain_scores.append(min(85.0, 68.0 + min(17.0, body_hits * 5.0)))
+                else:
+                    domain_scores.append(40.0)
+            interest_score = round(sum(domain_scores) / len(domain_scores), 1)
+        else:
+            interest_score = 65.0
+
+        total_score = round(0.55 * academic_score + 0.45 * interest_score, 1)
+        rationale_parts = [f"Adéquation académique : {round(academic_score, 1)}/100"]
+        if track_matched and params.entry_track:
+            rationale_parts.append(f"voie '{params.entry_track}' compatible")
+        if normalized_interests:
+            rationale_parts.append(f"alignement intérêts : {interest_score}/100")
+
+        rec = CompatibilityRecommendationItem(
+            program_code=prog.code,
+            program_title=prog.title,
+            school_code=prog.school_code,  # type: ignore[arg-type]
+            degree_level=prog.degree_level,  # type: ignore[arg-type]
+            compatibility_score=total_score,
+            academic_fit_score=round(academic_score, 1),
+            interest_fit_score=interest_score,
+            rationale=" ; ".join(rationale_parts) + ".",
+            source_document=prog.source_document,
+        )
+        scored.append((total_score, rec, prog))
+
+    scored.sort(key=lambda item: (item[0], item[1].program_code), reverse=True)
+    top_items = scored[: params.top_n]
+    recommendations = [item[1] for item in top_items]
+    citations = [
+        _program_citation(
+            _program_to_tool_summary(prog),
+            (
+                f"{rec.program_title} — score indicatif "
+                f"{rec.compatibility_score}/100 ({rec.rationale})"
+            ),
+        )
+        for _, rec, prog in top_items
+    ]
+    out = ComputeCompatibilityOutput(recommendations=recommendations)
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=citations,
+        source_attribution="score_compatibilite() — Catalogue PostgreSQL NAU",
+        action_prompt="CONFIRM_SHORTLIST",
+    )
+
+
+async def _handle_prefill_preinscription(
+    params: PrefillPreinscriptionInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    _assert_candidate_self_or_staff(params.candidate_id, context)
+    target_cand_id = context.candidate_id or params.candidate_id
+    school_code = params.school_code or _normalize_school_code(context.campus_scope)
+    missing: list[str] = []
+    cand_status = context.candidate_status
+    edu_level: str | None = None
+    specialty: str | None = None
+    declared_avg: float | None = None
+    has_transcript = False
+    prog_code = params.target_program_code
+    prog_title: str | None = None
+
+    if target_cand_id and context.db is not None and _is_async_db_session(context.db):
+        try:
+            cand_uuid = uuid.UUID(str(target_cand_id))
+            cand_row = await context.db.get(Candidate, cand_uuid)
+            if cand_row is not None:
+                cand_status = cand_row.status
+                if not school_code and cand_row.school_target in {"iit", "isb", "isa"}:
+                    school_code = cand_row.school_target  # type: ignore[assignment]
+            prof_row = await context.db.get(CandidateProfile, cand_uuid)
+            if prof_row is not None:
+                edu_level = prof_row.current_education_level
+                specialty = prof_row.current_specialty
+                declared_avg = _safe_float(prof_row.declared_overall_avg)
+            doc_count = int(
+                (
+                    await context.db.scalar(
+                        select(func.count())
+                        .select_from(CandidateDocument)
+                        .where(CandidateDocument.candidate_id == cand_uuid)
+                    )
+                )
+                or 0
+            )
+            has_transcript = doc_count > 0
+        except (ValueError, Exception) as exc:
+            logger.debug("Prefill DB hydration skipped: %s", exc)
+            if isinstance(context.db, AsyncSession):
+                try:
+                    await context.db.rollback()
+                except Exception:
+                    pass
+
+        if prog_code:
+            try:
+                prog_row = await catalog_service.get_program_by_id_or_code(
+                    context.db,
+                    prog_code,
+                    only_active=True,
+                )
+                prog_code = prog_row.code
+                prog_title = prog_row.title
+                school_code = prog_row.school_code  # type: ignore[assignment]
+            except HTTPException:
+                prog_title = None
+
+    if not school_code:
+        missing.append("school_code")
+    if not prog_code:
+        missing.append("target_program_code")
+    if not has_transcript:
+        missing.append("official_transcript_upload")
+    missing.append("explicit_inpdp_consent")
+
+    out = PrefillPreinscriptionOutput(
+        candidate_id=target_cand_id,
+        candidate_status=cand_status,
+        school_code=school_code,
+        target_program_code=prog_code,
+        target_program_title=prog_title,
+        current_education_level=edu_level,
+        current_specialty=specialty,
+        declared_overall_avg=declared_avg,
+        has_uploaded_transcript=has_transcript,
+        missing_requirements=missing,
+        ready_for_confirmation=(
+            school_code is not None and prog_code is not None and has_transcript
+        ),
+    )
+    action_prompt: ActionPrompt | None = "UPLOAD_RELEVE" if not has_transcript else None
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=[],
+        source_attribution="core.candidate & core.candidate_profile",
+        action_prompt=action_prompt,
+    )
+
+
+async def _handle_submit_preinscription(
+    params: SubmitPreinscriptionInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    _assert_candidate_self_or_staff(params.candidate_id, context)
+    # Enforce strict VISION transition rules & HITL lock (never ADMITTED/WAITLIST/REJECTED)
+    assert_vision_status_transition_allowed(
+        "PREINSCRIBED",
+        current_status=context.candidate_status,
+    )
+
+    if not params.consent_granted or not params.confirmed:
+        out = SubmitPreinscriptionOutput(
+            submitted=False,
+            requires_hitl_confirmation=True,
+            candidate_status=context.candidate_status,
+            school_code=params.school_code,
+            program_code=params.program_code,
+            outbox_event_type=None,
+            message=(
+                "Confirmation explicite et consentement INPDP (Loi 2004-63) requis avant "
+                "soumission définitive du dossier de préinscription."
+            ),
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="Gouvernance INPDP & HITL NAU",
+        )
+
+    cand_str = context.candidate_id or params.candidate_id
+    cand_uuid = uuid.UUID(str(cand_str)) if cand_str else uuid.uuid4()
+    handoff = OutboxHandoffSpec(
+        event_type="pre-inscription submitted",
+        aggregate_id=cand_uuid,
+        target_status="PREINSCRIBED",
+        school_code=params.school_code,
+        payload={
+            "program_code": params.program_code,
+            "consent_granted": True,
+            "submitted_via": "1.6_Registrar",
+        },
+    )
+    if context.db is not None and isinstance(context.db, AsyncSession):
+        from app.services.vision_supervisor import enqueue_jarvis_outbox_event
+
+        await enqueue_jarvis_outbox_event(context.db, handoff, commit=False)
+
+    out = SubmitPreinscriptionOutput(
+        submitted=True,
+        requires_hitl_confirmation=False,
+        candidate_status="PREINSCRIBED",
+        school_code=params.school_code,
+        program_code=params.program_code,
+        outbox_event_type=handoff.event_type,
+        message=(
+            f"Préinscription préparée pour {params.program_code} ({params.school_code.upper()}) "
+            "avec événement core.outbox 'pre-inscription submitted'. La décision finale "
+            "appartient exclusivement au NAU Responsable humain."
+        ),
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=[],
+        source_attribution="core.outbox (Transactional Handoff)",
+        action_prompt="BOOK_SLOT",
+    )
+
+
+async def _handle_start_qcm_session(
+    params: StartQcmSessionInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    _assert_candidate_self_or_staff(params.candidate_id, context)
+    school_code = params.school_code or _normalize_school_code(context.campus_scope)
+    status_val: Literal["READY", "PENDING_PROGRAM_SELECTION"] = (
+        "READY" if (params.program_code or school_code) else "PENDING_PROGRAM_SELECTION"
+    )
+    out = StartQcmSessionOutput(
+        qcm_session_id=f"qcm-{uuid.uuid4().hex[:12]}",
+        status=status_val,
+        school_code=school_code,
+        program_code=params.program_code,
+        question_count=params.question_count,
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=[],
+        source_attribution="VISION 1.6_Registrar — QCM d'entretien",
+    )
+
+
+async def _handle_list_available_slots(
+    params: ListAvailableSlotsInput,
+    context: ToolExecutionContext,
+) -> _ToolHandlerOutcome:
+    """Read-only `core.slot` availability lookup (strictly decoupled from JARVIS workers)."""
+    school_filter = params.school_code or _normalize_school_code(context.campus_scope)
+    if context.db is None or not _is_async_db_session(context.db):
+        out = ListAvailableSlotsOutput(
+            school_filter=school_filter,
+            total_available=0,
+            slots=[],
+        )
+        return _ToolHandlerOutcome(
+            output=out,
+            citations=[],
+            source_attribution="core.slot (lecture seule)",
+            action_prompt="BOOK_SLOT",
+        )
+
+    sql_parts = [
+        "SELECT id, school_code, start_time, end_time, room_or_link, status "
+        "FROM core.slot "
+        "WHERE status = 'FREE' AND start_time > NOW()"
+    ]
+    bind_params: dict[str, Any] = {"lim": params.limit}
+    if school_filter is not None:
+        sql_parts.append("AND school_code = :school_code")
+        bind_params["school_code"] = school_filter
+    sql_parts.append("ORDER BY start_time ASC LIMIT :lim")
+
+    rows = (await context.db.execute(text(" ".join(sql_parts)), bind_params)).mappings().all()
+    slot_items: list[AvailableSlotToolItem] = []
+    for row in rows:
+        start_val = row["start_time"]
+        end_val = row["end_time"]
+        slot_items.append(
+            AvailableSlotToolItem(
+                slot_id=str(row["id"]),
+                school_code=str(row["school_code"]).lower(),  # type: ignore[arg-type]
+                start_time=(
+                    start_val.isoformat() if isinstance(start_val, datetime) else str(start_val)
+                ),
+                end_time=(end_val.isoformat() if isinstance(end_val, datetime) else str(end_val)),
+                room_or_link=row.get("room_or_link"),
+                status=str(row.get("status") or "FREE"),
+            )
+        )
+
+    out = ListAvailableSlotsOutput(
+        school_filter=school_filter,
+        total_available=len(slot_items),
+        slots=slot_items,
+    )
+    return _ToolHandlerOutcome(
+        output=out,
+        citations=[],
+        source_attribution="core.slot (lecture seule)",
+        action_prompt="BOOK_SLOT",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Agent Tool Registry & Dispatcher (`ToolDispatcherProtocol` — SA-70)
+# ---------------------------------------------------------------------------
+
+
+class AgentToolDispatcher:
+    """Typed tool registry, validator, selector, and executor for VISION sub-agents (SA-70)."""
+
+    def __init__(self, *, register_defaults: bool = True) -> None:
+        self._tools: dict[str, RegisteredTool] = {}
+        if register_defaults:
+            self._register_default_tools()
+
+    def register_tool(
+        self,
+        *,
+        name: str,
+        description: str,
+        allowed_sub_agents: tuple[VisionSubAgent, ...],
+        permission_level: ToolPermissionLevel,
+        input_model: type[BaseModel],
+        output_model: type[BaseModel],
+        handler: ToolHandlerFn,
+        source_attribution: str | None = None,
+    ) -> AgentToolSpec:
+        """Register or override a typed tool with its Pydantic input/output contracts."""
+        spec = AgentToolSpec(
+            name=name,
+            description=description,
+            allowed_sub_agents=allowed_sub_agents,
+            permission_level=permission_level,
+            input_schema=input_model.model_json_schema(),
+            source_attribution=source_attribution,
+        )
+        self._tools[name] = RegisteredTool(
+            spec=spec,
+            input_model=input_model,
+            output_model=output_model,
+            handler=handler,
+        )
+        return spec
+
+    def get_tool(self, tool_name: str) -> RegisteredTool | None:
+        return self._tools.get(tool_name)
+
+    def list_all_tools(self) -> list[AgentToolSpec]:
+        return [entry.spec for entry in self._tools.values()]
+
+    def list_tools_for_subagent(self, sub_agent: VisionSubAgent) -> list[AgentToolSpec]:
+        return [
+            entry.spec
+            for entry in self._tools.values()
+            if sub_agent in entry.spec.allowed_sub_agents
+        ]
+
+    def to_openai_tools(
+        self,
+        sub_agent: VisionSubAgent,
+        *,
+        allowed_names: tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Export OpenAI-compatible function-calling schemas for a VISION sub-agent."""
+        allowed_set = set(allowed_names) if allowed_names is not None else None
+        exported: list[dict[str, Any]] = []
+        for entry in self._tools.values():
+            if sub_agent not in entry.spec.allowed_sub_agents:
+                continue
+            if allowed_set is not None and entry.spec.name not in allowed_set:
+                continue
+            exported.append(entry.to_openai_tool_definition())
+        return exported
+
+    async def dispatch(
+        self,
+        sub_agent: VisionSubAgent,
+        tool_name: str,
+        arguments: dict[str, Any],
+        context: ToolExecutionContext,
+    ) -> ToolExecutionResult:
+        """Validate Pydantic input, execute tool handler, and validate Pydantic output."""
+        entry = self._tools.get(tool_name)
+        if entry is None:
+            return ToolExecutionResult(
+                tool_name=tool_name,
+                ok=False,
+                error=f"Tool '{tool_name}' is not registered in AgentToolDispatcher.",
+            )
+
+        if sub_agent not in entry.spec.allowed_sub_agents:
+            return ToolExecutionResult(
+                tool_name=tool_name,
+                ok=False,
+                blocked_reason=(
+                    f"Tool '{tool_name}' is not permitted for sub-agent '{sub_agent}'."
+                ),
+                error=f"Tool '{tool_name}' is not permitted for sub-agent '{sub_agent}'.",
+                source_attribution=entry.spec.source_attribution,
+            )
+
+        try:
+            validated_in = entry.input_model.model_validate(arguments or {})
+        except ValidationError as exc:
+            first_err = exc.errors()[0] if exc.errors() else {"msg": str(exc)}
+            loc = ".".join(str(part) for part in first_err.get("loc", ()))
+            detail = f"Invalid input for '{tool_name}'" + (
+                f" ({loc}: {first_err.get('msg')})" if loc else f": {first_err.get('msg')}"
+            )
+            return ToolExecutionResult(
+                tool_name=tool_name,
+                ok=False,
+                error=detail,
+                source_attribution=entry.spec.source_attribution,
+            )
+
+        try:
+            outcome = await entry.handler(validated_in, context)
+            validated_out = entry.output_model.model_validate(
+                outcome.output.model_dump()
+                if isinstance(outcome.output, BaseModel)
+                else outcome.output
+            )
+        except PermissionError as exc:
+            return ToolExecutionResult(
+                tool_name=tool_name,
+                ok=False,
+                blocked_reason=str(exc),
+                error=str(exc),
+                source_attribution=entry.spec.source_attribution,
+            )
+        except Exception as exc:
+            logger.warning("Tool '%s' execution failed: %s", tool_name, exc)
+            return ToolExecutionResult(
+                tool_name=tool_name,
+                ok=False,
+                error=f"Tool '{tool_name}' execution error: {exc}",
+                source_attribution=entry.spec.source_attribution,
+            )
+
+        return ToolExecutionResult(
+            tool_name=tool_name,
+            ok=True,
+            data=validated_out.model_dump(mode="json"),
+            citations=list(outcome.citations),
+            source_attribution=outcome.source_attribution or entry.spec.source_attribution,
+            action_prompt=outcome.action_prompt,
+        )
+
+    # ── Dynamic Tool Selection (OpenAI-Compatible LLM + Deterministic Fallback) ──
+
+    def select_tools_deterministic(
+        self,
+        *,
+        sub_agent: VisionSubAgent,
+        message: str,
+        intent: str,
+        campus_scope: CampusScope = "all",
+        declared_facts: dict[str, Any] | None = None,
+        context: ToolExecutionContext | None = None,
+        allowed_tools: tuple[str, ...] | None = None,
+    ) -> list[SelectedToolCall]:
+        """Select concrete tool call(s) deterministically across FR, Fusha, Derja & Arabizi."""
+        allowed_set = (
+            set(allowed_tools)
+            if allowed_tools is not None
+            else {t.name for t in self.list_tools_for_subagent(sub_agent)}
+        )
+        max_calls = max(1, int(settings.AGENT_MAX_TOOL_CALLS_PER_TURN))
+        facts = declared_facts or {}
+        has_live_db = bool(context is not None and isinstance(context.db, AsyncSession))
+        has_any_db = bool(context is not None and context.db is not None)
+
+        school_code = _extract_school_from_text(message, fallback_scope=campus_scope)
+        program_codes = _extract_program_codes_from_text(message)
+        declared_avg = _extract_average_from_text(message)
+        if declared_avg is None:
+            declared_avg = _safe_float(facts.get("declared_overall_avg"))
+        entry_track = _extract_entry_track_from_text(
+            message,
+            facts,
+            target_program_codes=program_codes,
+        )
+        interests = _extract_interests_from_text(message, facts)
+
+        selected: list[SelectedToolCall] = []
+
+        if sub_agent == "1.2_Librarian":
+            if (
+                len(program_codes) >= 2
+                and _COMPARISON_CUES_RE.search(message)
+                and has_live_db
+                and "compare_programs_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="compare_programs_tool",
+                        arguments={"program_codes": program_codes[:4]},
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
+                len(program_codes) == 1
+                and _FEE_OR_PREREQ_CUES_RE.search(message)
+                and has_live_db
+                and "get_program_prerequisites_and_fees_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="get_program_prerequisites_and_fees_tool",
+                        arguments={
+                            "program_identifier": program_codes[0],
+                            "entry_track": entry_track,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
+                _CATALOG_LIST_CUES_RE.search(message)
+                and has_live_db
+                and "list_school_programs_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="list_school_programs_tool",
+                        arguments={"school_code": school_code, "limit": 15},
+                        selection_source="deterministic_router",
+                    )
+                )
+
+            if has_any_db and "rag_hybrid_search_tool" in allowed_set:
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="rag_hybrid_search_tool",
+                        arguments={
+                            "query": message,
+                            "campus_scope": campus_scope,
+                            "top_k": 5,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+
+        elif sub_agent == "1.3_Gatekeeper":
+            if has_live_db and "evaluate_eligibility_tool" in allowed_set:
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="evaluate_eligibility_tool",
+                        arguments={
+                            "entry_track": entry_track,
+                            "declared_average": declared_avg,
+                            "bac_section": facts.get("bac_section"),
+                            "current_specialty": facts.get("current_specialty"),
+                            "school_code": school_code,
+                            "target_program_code": program_codes[0] if program_codes else None,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+            if (
+                has_live_db
+                and program_codes
+                and _FEE_OR_PREREQ_CUES_RE.search(message)
+                and "get_program_prerequisites_and_fees_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="get_program_prerequisites_and_fees_tool",
+                        arguments={
+                            "program_identifier": program_codes[0],
+                            "entry_track": entry_track,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+
+        elif sub_agent == "1.4_Reader":
+            if "get_transcript_extraction_status_tool" in allowed_set:
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="get_transcript_extraction_status_tool",
+                        arguments={
+                            "candidate_id": context.candidate_id if context is not None else None
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+
+        elif sub_agent == "1.5_Advisor":
+            if (
+                len(program_codes) >= 2
+                and _COMPARISON_CUES_RE.search(message)
+                and has_live_db
+                and "compare_programs_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="compare_programs_tool",
+                        arguments={"program_codes": program_codes[:4]},
+                        selection_source="deterministic_router",
+                    )
+                )
+            if has_live_db and "compute_compatibility_score_tool" in allowed_set:
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="compute_compatibility_score_tool",
+                        arguments={
+                            "school_code": school_code,
+                            "entry_track": entry_track,
+                            "declared_average": declared_avg,
+                            "interests": interests,
+                            "top_n": 3,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+
+        elif sub_agent == "1.6_Registrar":
+            if (
+                intent == "INTERVIEW_SCHEDULING" or _SLOT_CUES_RE.search(message)
+            ) and "list_available_slots_tool" in allowed_set:
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="list_available_slots_tool",
+                        arguments={"school_code": school_code, "limit": 5},
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif _QCM_CUES_RE.search(message) and "start_qcm_session_tool" in allowed_set:
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="start_qcm_session_tool",
+                        arguments={
+                            "candidate_id": context.candidate_id if context is not None else None,
+                            "school_code": school_code,
+                            "program_code": program_codes[0] if program_codes else None,
+                            "question_count": 8,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
+                _SUBMIT_CUES_RE.search(message)
+                and school_code is not None
+                and program_codes
+                and "submit_preinscription_tool" in allowed_set
+            ):
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="submit_preinscription_tool",
+                        arguments={
+                            "candidate_id": context.candidate_id if context is not None else None,
+                            "school_code": school_code,
+                            "program_code": program_codes[0],
+                            "consent_granted": False,
+                            "confirmed": False,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif "prefill_preinscription_tool" in allowed_set:
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="prefill_preinscription_tool",
+                        arguments={
+                            "candidate_id": context.candidate_id if context is not None else None,
+                            "target_program_code": program_codes[0] if program_codes else None,
+                            "school_code": school_code,
+                        },
+                        selection_source="deterministic_router",
+                    )
+                )
+
+        return selected[:max_calls]
+
+    async def select_tools_with_llm(
+        self,
+        *,
+        sub_agent: VisionSubAgent,
+        message: str,
+        intent: str,
+        campus_scope: CampusScope = "all",
+        declared_facts: dict[str, Any] | None = None,
+        context: ToolExecutionContext | None = None,
+        allowed_tools: tuple[str, ...] | None = None,
+        force_llm_call: bool = False,
+    ) -> list[SelectedToolCall]:
+        """Select tools via OpenAI-compatible function calling, with deterministic fallback."""
+        import app.services.llm_service as llm_mod
+
+        openai_tools = self.to_openai_tools(sub_agent, allowed_names=allowed_tools)
+        if not openai_tools:
+            return []
+
+        active_settings = llm_mod.settings
+        provider = str(active_settings.LLM_PROVIDER).lower().strip()
+        api_key_set = bool(str(active_settings.LLM_API_KEY).strip())
+        can_call_remote = provider == "ollama" or (
+            provider == "openai_compatible" and api_key_set
+        )
+        raw_tool_flag = getattr(active_settings, "AGENT_LLM_TOOL_CALLING_ENABLED", False)
+        llm_tool_calling_on = force_llm_call or (
+            isinstance(raw_tool_flag, bool) and raw_tool_flag
+        )
+
+        if can_call_remote and llm_tool_calling_on:
+            allowed_names = {t["function"]["name"] for t in openai_tools}
+            selector_messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"You are the SmartCampus AI VISION tool selector for {sub_agent}. "
+                        "Select only the necessary registered tools with valid JSON arguments. "
+                        f"Current campus_scope={campus_scope}, intent={intent}. "
+                        "Never invent admission decisions."
+                    ),
+                },
+                {"role": "user", "content": message},
+            ]
+            try:
+                _, raw_calls, _ = await llm_mod._call_openai_compatible_with_tools(
+                    selector_messages,
+                    tools=openai_tools,
+                    temperature=0.0,
+                    max_tokens=256,
+                    tool_choice="auto",
+                )
+                max_calls = max(1, int(settings.AGENT_MAX_TOOL_CALLS_PER_TURN))
+                parsed: list[SelectedToolCall] = []
+                for call in raw_calls[:max_calls]:
+                    fn = call.get("function") or {}
+                    t_name = str(fn.get("name") or call.get("name") or "").strip()
+                    if not t_name or t_name not in allowed_names:
+                        continue
+                    raw_args = fn.get("arguments", call.get("arguments", {}))
+                    if isinstance(raw_args, str):
+                        try:
+                            args_dict = json.loads(raw_args) if raw_args.strip() else {}
+                        except json.JSONDecodeError:
+                            continue
+                    elif isinstance(raw_args, dict):
+                        args_dict = dict(raw_args)
+                    else:
+                        args_dict = {}
+                    if not isinstance(args_dict, dict):
+                        continue
+                    parsed.append(
+                        SelectedToolCall(
+                            tool_name=t_name,
+                            arguments=args_dict,
+                            selection_source="llm_tool_call",
+                            call_id=str(call.get("id")) if call.get("id") else None,
+                        )
+                    )
+                if parsed:
+                    return parsed
+            except Exception as exc:
+                logger.debug(
+                    "LLM tool selection unavailable for %s (%s); using deterministic router.",
+                    sub_agent,
+                    exc,
+                )
+
+        return self.select_tools_deterministic(
+            sub_agent=sub_agent,
+            message=message,
+            intent=intent,
+            campus_scope=campus_scope,
+            declared_facts=declared_facts,
+            context=context,
+            allowed_tools=allowed_tools,
+        )
+
+    # ── Default 12-Tool Registration ─────────────────────────────────────────
+
+    def _register_default_tools(self) -> None:
+        self.register_tool(
+            name="rag_hybrid_search_tool",
+            description=(
+                "Search official IIT/ISB/ISA corpus chunks using SA-61 hybrid pgvector + "
+                "PostgreSQL FTS RRF retrieval and Corrective RAG grounding."
+            ),
+            allowed_sub_agents=("1.2_Librarian",),
+            permission_level="PUBLIC_READ",
+            input_model=RagHybridSearchInput,
+            output_model=RagHybridSearchOutput,
+            handler=_handle_rag_hybrid_search,
+            source_attribution="knowledge.chunks (SA-61 Hybrid RAG)",
+        )
+        self.register_tool(
+            name="list_school_programs_tool",
+            description="List active official NAU academic programs filtered by school or degree.",
+            allowed_sub_agents=("1.2_Librarian", "1.5_Advisor"),
+            permission_level="PUBLIC_READ",
+            input_model=ListSchoolProgramsInput,
+            output_model=ListSchoolProgramsOutput,
+            handler=_handle_list_school_programs,
+            source_attribution="Catalogue PostgreSQL NAU — core.program",
+        )
+        self.register_tool(
+            name="get_program_details_tool",
+            description=(
+                "Fetch complete details, prerequisites, official DB fees, and active campaigns "
+                "for a specific IIT/ISB/ISA program by code or UUID."
+            ),
+            allowed_sub_agents=("1.2_Librarian", "1.5_Advisor"),
+            permission_level="PUBLIC_READ",
+            input_model=GetProgramDetailsInput,
+            output_model=GetProgramDetailsOutput,
+            handler=_handle_get_program_details,
+            source_attribution="Catalogue PostgreSQL NAU — core.program",
+        )
+        self.register_tool(
+            name="compare_programs_tool",
+            description="Compare 2 to 4 official IIT/ISB/ISA programs side by side.",
+            allowed_sub_agents=("1.2_Librarian", "1.5_Advisor"),
+            permission_level="PUBLIC_READ",
+            input_model=CompareProgramsInput,
+            output_model=CompareProgramsOutput,
+            handler=_handle_compare_programs,
+            source_attribution="Catalogue PostgreSQL NAU — core.program",
+        )
+        self.register_tool(
+            name="get_program_prerequisites_and_fees_tool",
+            description=(
+                "Retrieve official database entry prerequisites and tuition fee schedules "
+                "for a given program without inventing figures."
+            ),
+            allowed_sub_agents=("1.2_Librarian", "1.3_Gatekeeper", "1.5_Advisor"),
+            permission_level="PUBLIC_READ",
+            input_model=GetProgramPrereqsFeesInput,
+            output_model=GetProgramPrereqsFeesOutput,
+            handler=_handle_get_program_prereqs_and_fees,
+            source_attribution=(
+                "Catalogue PostgreSQL NAU — core.program_prerequisite & core.program_fee"
+            ),
+        )
+        self.register_tool(
+            name="evaluate_eligibility_tool",
+            description=(
+                "Deterministically evaluate a student's declared diploma and average against "
+                "official core.program_prerequisite rules (indicative only, HITL safe)."
+            ),
+            allowed_sub_agents=("1.3_Gatekeeper",),
+            permission_level="PUBLIC_READ",
+            input_model=EvaluateEligibilityInput,
+            output_model=EvaluateEligibilityOutput,
+            handler=_handle_evaluate_eligibility,
+            source_attribution="Règles d'éligibilité NAU — core.program_prerequisite",
+        )
+        self.register_tool(
+            name="get_transcript_extraction_status_tool",
+            description=(
+                "Inspect the authenticated candidate's uploaded transcript OCR status, "
+                "confidence scores, and declared grades count (strictly anti-IDOR)."
+            ),
+            allowed_sub_agents=("1.4_Reader",),
+            permission_level="AUTH_READ",
+            input_model=GetTranscriptStatusInput,
+            output_model=GetTranscriptStatusOutput,
+            handler=_handle_get_transcript_status,
+            source_attribution="core.document & core.declared_grades",
+        )
+        self.register_tool(
+            name="compute_compatibility_score_tool",
+            description=(
+                "Compute transparent deterministic compatibility scores (academic + stated "
+                "interest features only) to recommend top 2-3 IIT/ISB/ISA tracks."
+            ),
+            allowed_sub_agents=("1.5_Advisor",),
+            permission_level="PUBLIC_READ",
+            input_model=ComputeCompatibilityInput,
+            output_model=ComputeCompatibilityOutput,
+            handler=_handle_compute_compatibility_score,
+            source_attribution="score_compatibilite() — Catalogue PostgreSQL NAU",
+        )
+        self.register_tool(
+            name="prefill_preinscription_tool",
+            description=(
+                "Prepare a pre-filled pre-inscription draft from the authenticated candidate's "
+                "profile, uploaded transcript, and target program."
+            ),
+            allowed_sub_agents=("1.6_Registrar",),
+            permission_level="AUTH_READ",
+            input_model=PrefillPreinscriptionInput,
+            output_model=PrefillPreinscriptionOutput,
+            handler=_handle_prefill_preinscription,
+            source_attribution="core.candidate & core.candidate_profile",
+        )
+        self.register_tool(
+            name="submit_preinscription_tool",
+            description=(
+                "Submit an authenticated candidate's pre-inscription once INPDP consent and "
+                "explicit confirmation are granted, emitting a core.outbox handoff for JARVIS."
+            ),
+            allowed_sub_agents=("1.6_Registrar",),
+            permission_level="AUTH_STATE_CHANGE",
+            input_model=SubmitPreinscriptionInput,
+            output_model=SubmitPreinscriptionOutput,
+            handler=_handle_submit_preinscription,
+            source_attribution="core.outbox (Transactional Handoff)",
+        )
+        self.register_tool(
+            name="start_qcm_session_tool",
+            description=(
+                "Initialize a short vetted orientation QCM (5-10 questions) for an authenticated "
+                "candidate to enrich the 1-page Responsable interview brief."
+            ),
+            allowed_sub_agents=("1.6_Registrar",),
+            permission_level="AUTH_STATE_CHANGE",
+            input_model=StartQcmSessionInput,
+            output_model=StartQcmSessionOutput,
+            handler=_handle_start_qcm_session,
+            source_attribution="VISION 1.6_Registrar — QCM d'entretien",
+        )
+        self.register_tool(
+            name="list_available_slots_tool",
+            description=(
+                "Read-only lookup of FREE future interview slots in core.slot filtered by school."
+            ),
+            allowed_sub_agents=("1.6_Registrar",),
+            permission_level="AUTH_READ",
+            input_model=ListAvailableSlotsInput,
+            output_model=ListAvailableSlotsOutput,
+            handler=_handle_list_available_slots,
+            source_attribution="core.slot (lecture seule)",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Process-Wide Singleton Accessor
+# ---------------------------------------------------------------------------
+
+_default_tool_dispatcher: AgentToolDispatcher | None = None
+
+
+def get_default_tool_dispatcher() -> AgentToolDispatcher:
+    """Return the singleton `AgentToolDispatcher` with all 12 VISION tools registered."""
+    global _default_tool_dispatcher
+    if _default_tool_dispatcher is None:
+        _default_tool_dispatcher = AgentToolDispatcher()
+    return _default_tool_dispatcher
+
+
+def reset_default_tool_dispatcher() -> None:
+    """Reset the singleton `AgentToolDispatcher` (test helper)."""
+    global _default_tool_dispatcher
+    _default_tool_dispatcher = None

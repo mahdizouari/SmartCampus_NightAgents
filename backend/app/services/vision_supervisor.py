@@ -748,6 +748,7 @@ class VisionSupervisor:
         subagent_configs: dict[VisionSubAgent, SubAgentConfig] | None = None,
         tool_dispatcher: ToolDispatcherProtocol | None = None,
         action_guard: ActionGuardProtocol | None = None,
+        auto_select_tools: bool = True,
         max_active_hitl_threads: int = 256,
     ) -> None:
         if max_active_hitl_threads < 1:
@@ -763,6 +764,7 @@ class VisionSupervisor:
         self._subagent_handlers: dict[VisionSubAgent, SubAgentHandler] = {}
         self.tool_dispatcher: ToolDispatcherProtocol | None = tool_dispatcher
         self.action_guard: ActionGuardProtocol = action_guard or DefaultActionGuard()
+        self.auto_select_tools: bool = auto_select_tools
 
         self.compiled_graph = self._compile_supervisor_graph()
         self.hitl_checkpoint_graph = _build_hitl_checkpoint_graph(self.checkpointer)
@@ -985,19 +987,67 @@ class VisionSupervisor:
         state: VisionAgentState,
         context: ToolExecutionContext,
         config: RunnableConfig,
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], ActionPrompt | None]:
-        """Run optional tool calls through `ActionGuardProtocol` + `ToolDispatcherProtocol`."""
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], ActionPrompt | None, dict[str, Any]]:
+        """Run explicit or dynamically selected sub-agent tools through ActionGuard + Dispatcher."""
+        import app.services.llm_service as llm_mod
+
         configurable = config.get("configurable") or {}
         dispatcher: ToolDispatcherProtocol | None = (
             configurable.get("tool_dispatcher") or self.tool_dispatcher
         )
         guard: ActionGuardProtocol = configurable.get("action_guard") or self.action_guard
         requested_tools: list[dict[str, Any]] = list(configurable.get("requested_tool_calls") or [])
+        rag_tool_meta: dict[str, Any] = {
+            "executed": False,
+            "crag_status": None,
+            "has_grounding": None,
+        }
 
-        if dispatcher is None or not requested_tools:
-            return [], [], None
+        if dispatcher is None:
+            return [], [], None, rag_tool_meta
 
         sub_cfg = self.get_subagent_config(sub_agent)
+        req_payload: ChatMessageRequest | None = configurable.get("request_payload")
+        user_message = str(state.get("user_message") or "")
+        is_greeting_only = bool(llm_mod._GREETING_ONLY_RE.match(user_message.strip()))
+
+        # SA-70: Dynamic tool selection when no explicit requested_tool_calls were passed
+        if (
+            not requested_tools
+            and self.auto_select_tools
+            and not is_greeting_only
+            and not state.get("needs_reformulation")
+            and not state.get("input_blocked")
+            and not (
+                sub_agent == "1.2_Librarian"
+                and req_payload is not None
+                and bool(req_payload.context_chunks)
+            )
+            and hasattr(dispatcher, "select_tools_with_llm")
+        ):
+            try:
+                selected = await dispatcher.select_tools_with_llm(  # type: ignore[attr-defined]
+                    sub_agent=sub_agent,
+                    message=user_message,
+                    intent=str(state.get("intent") or "GENERAL_ORIENTATION"),
+                    campus_scope=context.campus_scope,
+                    declared_facts=state.get("declared_facts"),
+                    context=context,
+                    allowed_tools=sub_cfg.allowed_tools,
+                )
+                requested_tools = [
+                    {
+                        "tool_name": item.tool_name,
+                        "arguments": dict(item.arguments),
+                    }
+                    for item in selected
+                ]
+            except Exception as exc:
+                logger.warning("Dynamic SA-70 tool selection failed for %s: %s", sub_agent, exc)
+
+        if not requested_tools:
+            return [], [], None, rag_tool_meta
+
         available = {spec.name: spec for spec in dispatcher.list_tools_for_subagent(sub_agent)}
 
         records: list[dict[str, Any]] = []
@@ -1078,6 +1128,15 @@ class VisionSupervisor:
                 await guard.record_audit(spec, rec, context)
 
             if exec_result.ok:
+                if gate_action_prompt is None and exec_result.action_prompt is not None:
+                    gate_action_prompt = exec_result.action_prompt
+                if spec.name == "rag_hybrid_search_tool" and isinstance(exec_result.data, dict):
+                    rag_tool_meta["executed"] = True
+                    rag_tool_meta["crag_status"] = exec_result.data.get("crag_status")
+                    rag_tool_meta["has_grounding"] = exec_result.data.get("has_grounding")
+                    for cit in exec_result.citations:
+                        collected_chunks.append(cit.model_dump())
+                    continue
                 for cit in exec_result.citations:
                     collected_chunks.append(cit.model_dump())
                 if not exec_result.citations and exec_result.data is not None:
@@ -1099,7 +1158,7 @@ class VisionSupervisor:
                         }
                     )
 
-        return records, collected_chunks, gate_action_prompt
+        return records, collected_chunks, gate_action_prompt, rag_tool_meta
 
     async def _generate_reply_with_provider(
         self,
@@ -1108,6 +1167,7 @@ class VisionSupervisor:
         state: VisionAgentState,
         config: RunnableConfig,
         extra_chunks: list[dict[str, Any]] | None = None,
+        rag_tool_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Execute local-first LLM provider or offline deterministic fallback cleanly."""
         import app.services.llm_service as llm_mod
@@ -1120,8 +1180,7 @@ class VisionSupervisor:
         if extra_chunks:
             base_chunks.extend(extra_chunks)
 
-        # SA-62 / SA-63: Seamless automatic SA-61 hybrid RAG retrieval when context_chunks is empty
-        # and the student query is academic/informational.
+        # SA-62 / SA-63 / SA-70: Propagate RAG tool CRAG status or run automatic SA-61 fallback
         intent_name = str(state.get("intent") or "GENERAL_ORIENTATION")
         lang_code = str(state.get("detected_language") or "fr")
         dialect = state.get("detected_dialect", "French")
@@ -1135,8 +1194,33 @@ class VisionSupervisor:
         }
         rag_crag_status: CragStatus | None = None
         rag_has_grounding: bool | None = None
+        rag_tool_ran = bool(rag_tool_meta and rag_tool_meta.get("executed"))
 
-        if (
+        if rag_tool_ran and rag_tool_meta is not None:
+            rag_crag_status = rag_tool_meta.get("crag_status")
+            rag_has_grounding = rag_tool_meta.get("has_grounding")
+            if (rag_crag_status == "NO_MATCH" or not rag_has_grounding) and not base_chunks:
+                from app.services import rag_qa_service
+
+                if sub_agent == "1.2_Librarian" or (
+                    rag_qa_service.is_specific_factual_academic_query(req_payload.message)
+                ):
+                    refusal_text = rag_qa_service.build_no_match_refusal_reply(
+                        lang_code,
+                        dialect,
+                        campus_scope=req_payload.campus_scope,
+                    )
+                    return {
+                        "draft_reply": refusal_text,
+                        "citations": [],
+                        "retrieved_chunks": [],
+                        "crag_status": "NO_MATCH",
+                        "has_grounding": False,
+                        "provider": "crag_guard",
+                        "model_used": "deterministic-refusal",
+                        "used_fallback": True,
+                    }
+        elif (
             not base_chunks
             and db_session is not None
             and not state.get("needs_reformulation")
@@ -1649,12 +1733,14 @@ class VisionSupervisor:
                 custom_out.setdefault("active_sub_agent", sub_agent)
                 return custom_out
 
-            # 3. Execute optional sub-agent tools through ActionGuard + ToolDispatcher
-            tool_records, tool_chunks, gate_prompt = await self._run_subagent_tools(
-                sub_agent=sub_agent,
-                state=state,
-                context=context,
-                config=config,
+            # 3. Execute explicit or dynamically selected sub-agent tools (SA-70)
+            tool_records, tool_chunks, gate_prompt, rag_tool_meta = (
+                await self._run_subagent_tools(
+                    sub_agent=sub_agent,
+                    state=state,
+                    context=context,
+                    config=config,
+                )
             )
 
             # 4. Surface HITL confirmation metadata for 1.4_Reader low-confidence / mismatch
@@ -1699,6 +1785,7 @@ class VisionSupervisor:
                 state=state,
                 config=config,
                 extra_chunks=tool_chunks or None,
+                rag_tool_meta=rag_tool_meta,
             )
             return {
                 "nodes_visited": visited,
@@ -2014,6 +2101,14 @@ class VisionSupervisor:
             ),
         )
 
+        tool_call_models = [
+            ToolCallRecord.model_validate(rec) for rec in (final_state.get("tool_calls") or [])
+        ]
+        outbox_models = [
+            OutboxHandoffSpec.model_validate(evt)
+            for evt in (final_state.get("outbox_events") or [])
+        ]
+
         response = ChatMessageResponse(
             session_id=resolved_session_id,
             sessionId=resolved_session_id,
@@ -2025,6 +2120,7 @@ class VisionSupervisor:
             detectedDialect=detected_dialect,
             intent=str(final_state.get("intent") or "GENERAL_ORIENTATION"),
             citations=citations,
+            tool_calls=[rec.model_dump() for rec in tool_call_models],
             suggested_actions=list(final_state.get("suggested_actions") or []),
             actionPrompt=action_prompt,
             provider=str(final_state.get("provider") or default_provider),
@@ -2043,14 +2139,6 @@ class VisionSupervisor:
             crag_status=final_state.get("crag_status"),
             has_grounding=final_state.get("has_grounding"),
         )
-
-        tool_call_models = [
-            ToolCallRecord.model_validate(rec) for rec in (final_state.get("tool_calls") or [])
-        ]
-        outbox_models = [
-            OutboxHandoffSpec.model_validate(evt)
-            for evt in (final_state.get("outbox_events") or [])
-        ]
 
         return VisionTurnOutput(
             response=response,
@@ -2164,10 +2252,14 @@ _default_vision_supervisor: VisionSupervisor | None = None
 
 
 def get_default_vision_supervisor() -> VisionSupervisor:
-    """Return the process-wide compiled `VisionSupervisor` singleton."""
+    """Return the process-wide compiled `VisionSupervisor` singleton wired with SA-70 tools."""
     global _default_vision_supervisor
     if _default_vision_supervisor is None:
-        _default_vision_supervisor = VisionSupervisor()
+        from app.services.agent_tools_service import get_default_tool_dispatcher
+
+        _default_vision_supervisor = VisionSupervisor(
+            tool_dispatcher=get_default_tool_dispatcher(),
+        )
     return _default_vision_supervisor
 
 

@@ -296,6 +296,19 @@ export type SourceCitation = Citation;
       "relevance_score": 0.8742
     }
   ],
+  "tool_calls": [
+    {
+      "tool_name": "rag_hybrid_search_tool",
+      "sub_agent": "1.2_Librarian",
+      "permission_level": "PUBLIC_READ",
+      "arguments": {"query": "chnouma les specialites ingenieur fel IIT", "campus_scope": "IIT", "top_k": 5},
+      "status": "EXECUTED",
+      "result_summary": "{\"crag_status\": \"GROUNDED\", \"has_grounding\": true, ...}",
+      "source_attribution": "knowledge.chunks (SA-61 Hybrid RAG)",
+      "latency_ms": 38,
+      "error": null
+    }
+  ],
   "suggested_actions": ["Vérifier mon éligibilité", "Comparer deux filières"],
   "actionPrompt": null,
   "provider": "ollama",
@@ -317,6 +330,9 @@ export type SourceCitation = Citation;
   * Lorsque la recherche hybride automatique (`SA-61`) s'exécute durant un tour `VISION`, `ChatMessageResponse` expose `crag_status` (`"GROUNDED" | "LOW_CONFIDENCE" | "NO_MATCH"`) et `has_grounding` (`boolean`), et enrichit chaque élément de `citations[]` avec `document_id`, `school_code`, `page_number`, `section_ref` et `relevance_score` tout en conservant une compatibilité ascendante complète (`documentTitle`, `source_document`, `school`, `page`, `section`, `snippet`, `chunk_id`).
   * **Comportement `NO_MATCH` :** Si `crag_status == "NO_MATCH"` (aucun passage officiel pertinent dans `knowledge.chunks`) sur un tour traité par `1.2_Librarian` ou portant sur un fait académique précis (frais, seuils d'admission, dates limites, bourses, prérequis, passerelles, spécialités), `VISION` court-circuite l'appel génératif et renvoie un refus déterministe dans le registre linguistique exact de l'utilisateur (`fr`, `ar`, `ar-TN`, `ar-TN-arabizi`) avec `citations: []`, `crag_status: "NO_MATCH"`, `has_grounding: false` et `used_fallback: true`, en orientant vers le `Responsable` NAU sans jamais inventer de chiffre ni promettre une admission.
   * **Comportement `LOW_CONFIDENCE` :** Si `crag_status == "LOW_CONFIDENCE"`, un avertissement concis invitant à faire confirmer le point par le `Responsable` de l'école visée est ajouté dans la langue détectée.
+* **Sélection & Exécution d'Outils Agentiques (`SA-70`) :**
+  * Le registre `AgentToolDispatcher` (`backend/app/services/agent_tools_service.py`) expose les 12 outils typés Pydantic v2 de `VISION` (`1.2_Librarian` RAG + catalogue, `1.3_Gatekeeper` éligibilité, `1.4_Reader` statut OCR relevé, `1.5_Advisor` score de compatibilité, `1.6_Registrar` pré-remplissage / soumission outbox / QCM / lecture seule `core.slot`) avec appel de fonctions OpenAI-compatible (`AGENT_LLM_TOOL_CALLING_ENABLED`) et routage déterministe multilingue en repli.
+  * Chaque tentative d'appel d'outil est tracée dans `ChatMessageResponse.tool_calls[]` (`tool_name`, `sub_agent`, `permission_level`, `arguments`, `status`, `result_summary`, `source_attribution`, `latency_ms`, `error`).
 
 #### 2.2 `POST /voice-notes/transcribe` & `POST /voice-notes/process`
 * **Étape 1 (`POST /voice-notes/transcribe`, `multipart/form-data`) :** Transcrit un enregistrement vocal (`webm`, `mp4`, `m4a`, `mp3`, `wav`, `ogg` `<= 25 Mo`) via Whisper STT local sans clé (`WHISPER_PROVIDER=local`, `whisper-large-v3`) et retourne `VoiceNoteTranscribeResponse` avec `requires_review: true` **sans appeler le LLM avant validation utilisateur**.
