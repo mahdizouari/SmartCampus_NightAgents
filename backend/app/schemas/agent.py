@@ -216,9 +216,11 @@ class ToolExecutionContext:
 
     session_id: str
     candidate_id: str | None = None
+    account_id: str | None = None
     is_authenticated: bool = False
     actor_role: ActorRole = "guest"
     campus_scope: CampusScope = "all"
+    school_scope: str | None = None
     candidate_status: CandidateStatus = "ANONYMOUS"
     case_owner: str = "JARVIS"
     db: Any | None = None
@@ -277,6 +279,7 @@ class ActionGuardDecision(BaseModel):
     """Pre-execution security decision returned by `ActionGuardProtocol` (SA-71)."""
 
     allowed: bool
+    code: str | None = None
     reason: str | None = None
     action_prompt: ActionPrompt | None = None
     audit_required: bool = False
@@ -405,6 +408,7 @@ class VisionTurnInput(BaseModel):
     account_id: str | None = None
     is_authenticated: bool = False
     actor_role: ActorRole = "guest"
+    school_scope: str | None = None
     candidate_status: CandidateStatus = "ANONYMOUS"
     case_owner: str = "JARVIS"
     thread_id: str | None = None
@@ -441,6 +445,7 @@ class VisionAgentState(TypedDict, total=False):
     is_authenticated: bool
     actor_role: ActorRole
     campus_scope: CampusScope
+    school_scope: str | None
 
     # Lifecycle & Single-Owner Governance
     candidate_status: CandidateStatus
