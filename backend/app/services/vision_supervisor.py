@@ -78,6 +78,7 @@ from app.schemas.chat import (
     ChatCitation,
     ChatMessageRequest,
     ChatMessageResponse,
+    CragStatus,
     VisionSubAgent,
 )
 from app.services.arabizi_normalizer import normalize_arabizi_to_french
@@ -1119,9 +1120,11 @@ class VisionSupervisor:
         if extra_chunks:
             base_chunks.extend(extra_chunks)
 
-        # SA-62: Seamless automatic SA-61 hybrid RAG retrieval when context_chunks is empty
+        # SA-62 / SA-63: Seamless automatic SA-61 hybrid RAG retrieval when context_chunks is empty
         # and the student query is academic/informational.
         intent_name = str(state.get("intent") or "GENERAL_ORIENTATION")
+        lang_code = str(state.get("detected_language") or "fr")
+        dialect = state.get("detected_dialect", "French")
         db_session: AsyncSession | None = configurable.get("db")
         is_greeting_only = bool(llm_mod._GREETING_ONLY_RE.match(req_payload.message.strip()))
         academic_intents = {
@@ -1130,6 +1133,9 @@ class VisionSupervisor:
             "CHECK_ELIGIBILITY",
             "GENERAL_ORIENTATION",
         }
+        rag_crag_status: CragStatus | None = None
+        rag_has_grounding: bool | None = None
+
         if (
             not base_chunks
             and db_session is not None
@@ -1139,6 +1145,7 @@ class VisionSupervisor:
             and (sub_agent == "1.2_Librarian" or intent_name in academic_intents)
         ):
             try:
+                from app.services import rag_qa_service
                 from app.services.rag_retrieval_service import search_knowledge_base
 
                 rag_res = await search_knowledge_base(
@@ -1147,7 +1154,38 @@ class VisionSupervisor:
                     campus_scope=req_payload.campus_scope,
                     top_k=5,
                 )
-                if rag_res.hits and rag_res.crag_status != "NO_MATCH":
+                insufficient_grounding = (
+                    not rag_res.hits
+                    or rag_res.crag_status == "NO_MATCH"
+                    or not rag_qa_service.has_sufficient_concept_grounding(
+                        req_payload.message,
+                        rag_res,
+                    )
+                )
+                if insufficient_grounding:
+                    rag_crag_status = "NO_MATCH"
+                    rag_has_grounding = False
+                    if sub_agent == "1.2_Librarian" or (
+                        rag_qa_service.is_specific_factual_academic_query(req_payload.message)
+                    ):
+                        refusal_text = rag_qa_service.build_no_match_refusal_reply(
+                            lang_code,
+                            dialect,
+                            campus_scope=req_payload.campus_scope,
+                        )
+                        return {
+                            "draft_reply": refusal_text,
+                            "citations": [],
+                            "retrieved_chunks": [],
+                            "crag_status": "NO_MATCH",
+                            "has_grounding": False,
+                            "provider": "crag_guard",
+                            "model_used": "deterministic-refusal",
+                            "used_fallback": True,
+                        }
+                else:
+                    rag_crag_status = rag_res.crag_status
+                    rag_has_grounding = rag_res.has_grounding
                     base_chunks = rag_res.to_chat_context_chunks()
             except Exception as exc:
                 logger.warning("Automatic SA-61 RAG retrieval skipped/failed: %s", exc)
@@ -1165,9 +1203,9 @@ class VisionSupervisor:
         )
         messages = llm_mod._build_messages(
             effective_payload,
-            str(state.get("detected_language") or "fr"),
-            state.get("detected_dialect", "French"),
-            str(state.get("intent") or "GENERAL_ORIENTATION"),
+            lang_code,
+            dialect,
+            intent_name,
             history_turns=state.get("recent_turns"),
             rolling_summary=state.get("rolling_summary"),
             declared_facts=state.get("declared_facts"),
@@ -1183,43 +1221,65 @@ class VisionSupervisor:
             provider == "openai_compatible" and api_key_set
         )
 
+        used_fallback = False
         if provider == "mock" or (
             not can_call_remote and bool(active_settings.LLM_FALLBACK_TO_MOCK)
         ):
             reply_text = llm_mod._generate_deterministic_fallback_reply(
-                lang_code=str(state.get("detected_language") or "fr"),
-                dialect=state.get("detected_dialect", "French"),
-                intent=str(state.get("intent") or "GENERAL_ORIENTATION"),
+                lang_code=lang_code,
+                dialect=dialect,
+                intent=intent_name,
                 is_authenticated=bool(state.get("is_authenticated", False)),
                 citations=citations_models,
             )
-            return {
-                "draft_reply": reply_text,
-                "citations": citations_dicts,
-                "retrieved_chunks": base_chunks,
-                "provider": provider,
-                "model_used": "smartcampus-fallback-v1",
-                "used_fallback": True,
-            }
-
-        if not can_call_remote:
+            model_used = "smartcampus-fallback-v1"
+            used_fallback = True
+        elif not can_call_remote:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="LLM_API_KEY is not configured and LLM_FALLBACK_TO_MOCK is disabled.",
             )
+        else:
+            try:
+                reply_text, model_used = await llm_mod._call_openai_compatible_api(
+                    messages,
+                    temperature=sub_cfg.temperature,
+                    max_tokens=sub_cfg.max_tokens,
+                )
+                used_fallback = False
+            except HTTPException:
+                if not bool(active_settings.LLM_FALLBACK_TO_MOCK):
+                    raise
+                logger.warning(
+                    "LLM provider '%s' unavailable; falling back to deterministic reply.",
+                    provider,
+                )
+                reply_text = llm_mod._generate_deterministic_fallback_reply(
+                    lang_code=lang_code,
+                    dialect=dialect,
+                    intent=intent_name,
+                    is_authenticated=bool(state.get("is_authenticated", False)),
+                    citations=citations_models,
+                )
+                model_used = "smartcampus-fallback-v1"
+                used_fallback = True
 
-        reply_text, model_used = await llm_mod._call_openai_compatible_api(
-            messages,
-            temperature=sub_cfg.temperature,
-            max_tokens=sub_cfg.max_tokens,
-        )
+        if rag_crag_status == "LOW_CONFIDENCE":
+            from app.services.rag_qa_service import build_low_confidence_disclaimer
+
+            disclaimer = build_low_confidence_disclaimer(lang_code, dialect)
+            if disclaimer not in reply_text:
+                reply_text = f"{reply_text.rstrip()}\n\n{disclaimer}"
+
         return {
             "draft_reply": reply_text,
             "citations": citations_dicts,
             "retrieved_chunks": base_chunks,
+            "crag_status": rag_crag_status,
+            "has_grounding": rag_has_grounding,
             "provider": provider,
             "model_used": model_used,
-            "used_fallback": False,
+            "used_fallback": used_fallback,
         }
 
     # ── LangGraph Nodes ──────────────────────────────────────────────────────
@@ -1285,6 +1345,8 @@ class VisionSupervisor:
                 "history_turn_count": None,
                 "retrieved_chunks": [],
                 "citations": [],
+                "crag_status": None,
+                "has_grounding": None,
                 "tool_calls": [],
                 "hitl_interrupt": None,
                 "outbox_events": [],
@@ -1838,6 +1900,8 @@ class VisionSupervisor:
             "tool_calls": [],
             "retrieved_chunks": list(payload.context_chunks or []),
             "citations": [],
+            "crag_status": None,
+            "has_grounding": None,
             "action_prompt": None,
             "suggested_actions": [],
             "input_blocked": False,
@@ -1976,6 +2040,8 @@ class VisionSupervisor:
             guardrail_action=guardrail_action,
             actor_stage=actor_stage,
             candidate_status=final_candidate_status,
+            crag_status=final_state.get("crag_status"),
+            has_grounding=final_state.get("has_grounding"),
         )
 
         tool_call_models = [

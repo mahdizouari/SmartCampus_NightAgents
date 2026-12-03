@@ -1,6 +1,7 @@
 """Async LLM provider connection, VISION prompt engineering, and dialect routing (SA-36 & SA-34)."""
 
 import logging
+import math
 import re
 from typing import Any
 
@@ -677,23 +678,97 @@ def format_rag_context_for_prompt(
     return formatted
 
 
-def _build_citations(context_chunks: list[dict[str, Any]] | None) -> list[ChatCitation]:
+def _build_citations(context_chunks: list[Any] | None) -> list[ChatCitation]:
     if not context_chunks:
         return []
     citations: list[ChatCitation] = []
-    for idx, chunk in enumerate(context_chunks, start=1):
-        src = str(chunk.get("source_document") or chunk.get("documentTitle") or "Corpus_NAU")
+    for idx, raw_chunk in enumerate(context_chunks, start=1):
+        chunk: dict[str, Any] = (
+            raw_chunk.to_chat_context_chunk()
+            if hasattr(raw_chunk, "to_chat_context_chunk")
+            else dict(raw_chunk)
+        )
+        src = str(
+            chunk.get("source_document")
+            or chunk.get("documentTitle")
+            or chunk.get("document_code")
+            or "Corpus_NAU"
+        )
+
+        raw_doc_id = chunk.get("document_id")
+        doc_id = (
+            str(raw_doc_id).strip()
+            if raw_doc_id is not None and str(raw_doc_id).strip()
+            else None
+        )
+
+        raw_school = chunk.get("school_code") or chunk.get("school")
+        if raw_school is not None and str(raw_school).strip():
+            school_clean = str(raw_school).strip()
+            school_upper: str | None = school_clean.upper()
+            school_lower: str | None = school_clean.lower()
+        else:
+            school_upper = None
+            school_lower = None
+
+        raw_section = (
+            chunk.get("section_ref")
+            if chunk.get("section_ref") is not None
+            else chunk.get("section")
+        )
+        sec_val = (
+            str(raw_section).strip()
+            if raw_section is not None and str(raw_section).strip()
+            else None
+        )
+
+        raw_page = (
+            chunk.get("page_number")
+            if chunk.get("page_number") is not None
+            else chunk.get("page")
+        )
+        page_val: int | None = None
+        if raw_page is not None and not isinstance(raw_page, bool):
+            try:
+                parsed_page = int(raw_page)
+                if parsed_page >= 1:
+                    page_val = parsed_page
+            except (TypeError, ValueError):
+                page_val = None
+
+        raw_score = (
+            chunk.get("relevance_score")
+            if chunk.get("relevance_score") is not None
+            else chunk.get("score")
+        )
+        relevance_score: float | None = None
+        if raw_score is not None and not isinstance(raw_score, bool):
+            try:
+                parsed_score = float(raw_score)
+                if math.isfinite(parsed_score):
+                    relevance_score = round(max(0.0, min(1.0, parsed_score)), 4)
+            except (TypeError, ValueError):
+                relevance_score = None
+
+        raw_snippet = chunk.get("snippet") or chunk.get("content")
+        snippet_val = str(raw_snippet) if raw_snippet is not None else None
+
         citations.append(
             ChatCitation(
                 id=str(chunk.get("id") or chunk.get("chunk_id") or f"cit-{idx}"),
                 documentTitle=str(chunk.get("documentTitle") or src),
                 source_document=src,
-                school=chunk.get("school"),
+                document_id=doc_id,
+                school=school_upper,
+                school_code=school_lower,
                 program=chunk.get("program"),
-                section=chunk.get("section"),
-                page=chunk.get("page"),
-                snippet=chunk.get("snippet") or chunk.get("content"),
+                section=sec_val,
+                section_ref=sec_val,
+                page=page_val,
+                page_number=page_val,
+                snippet=snippet_val,
                 chunk_id=str(chunk.get("chunk_id") or f"chunk-{idx}"),
+                relevance_score=relevance_score,
             )
         )
     return citations

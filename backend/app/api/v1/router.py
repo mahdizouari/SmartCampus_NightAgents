@@ -8,6 +8,7 @@ from app.api.v1.endpoints import (
     documents,
     health,
     knowledge,
+    rag,
     voice_notes,
 )
 
@@ -63,5 +64,12 @@ api_router.include_router(
     knowledge.router,
     prefix="/knowledge/documents",
     tags=["Knowledge Corpus Management"],
+)
+
+# Include RAG Q&A citations endpoints under /api/v1/rag (1.2_Librarian — SA-63)
+api_router.include_router(
+    rag.router,
+    prefix="/rag",
+    tags=["RAG Q&A (1.2_Librarian)"],
 )
 

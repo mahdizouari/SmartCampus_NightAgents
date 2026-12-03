@@ -373,7 +373,7 @@ def test_committed_iit_corpus_manifest_and_markdown_files_integrity() -> None:
         raw_bytes = md_path.read_bytes()
         assert compute_sha256_hex(raw_bytes) == item["sha256"]
 
-        md_text = raw_bytes.decode("utf-8")
+        md_text = raw_bytes.decode("utf-8").replace("\r\n", "\n")
         assert md_text.startswith("---\n")
         assert f'source_url: "{url}"' in md_text
         assert "<style" not in md_text.lower()
