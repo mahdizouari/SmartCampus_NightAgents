@@ -89,112 +89,111 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-      <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden relative animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/35 backdrop-blur-xs">
+      <div className="bg-white rounded-3xl shadow-2xl shadow-slate-900/10 border border-slate-200/90 w-full max-w-md overflow-hidden relative animate-modal-enter">
         {/* Header */}
-        <div className="flex items-center justify-between p-5 border-b border-slate-100">
+        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 bg-gradient-to-b from-slate-50/70 to-white">
           <div>
-            <h3 className="font-bold text-slate-900 text-lg">Passage Visiteur → Candidat</h3>
-            <p className="text-xs text-slate-700 font-medium">
-              Identification par code OTP &amp; fusion automatique de votre session
+            <h3 className="font-bold text-[#0F172A] text-lg">Espace Candidat NAU</h3>
+            <p className="text-xs text-slate-600 font-medium mt-0.5">
+              Connexion sécurisée par OTP · Historique préservé
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
+            aria-label="Fermer"
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Informative Banner (Principle Give or Keep) */}
-        <div className="bg-blue-50/70 p-3.5 mx-5 mt-4 rounded-xl border border-blue-100 flex items-start gap-2.5">
-          <CheckCircle2 className="w-4 h-4 text-blue-600 mt-0.5 flex-shrink-0" />
-          <p className="text-xs text-blue-900 leading-relaxed font-medium">
-            <strong>Transition Visiteur → Candidat :</strong> Votre historique d’orientation anonyme
-            et vos préférences sont associés automatiquement à votre dossier Candidat dès validation
-            du code OTP, débloquant le téléversement VLM du relevé de notes.
+        {/* Informative Banner (Give-or-Keep) */}
+        <div className="bg-blue-50/70 p-3.5 mx-6 mt-4 rounded-2xl border border-blue-200/70 flex items-start gap-2.5">
+          <CheckCircle2 className="w-4 h-4 text-[#1D4ED8] mt-0.5 flex-shrink-0" />
+          <p className="text-xs text-[#0F2A5F] leading-relaxed font-medium">
+            Votre conversation d’orientation actuelle reste conservée et associée automatiquement à
+            votre dossier pour déposer votre relevé de notes.
           </p>
         </div>
 
         {/* Content */}
-        <div className="p-5">
+        <div className="p-6">
           {step === 'EMAIL' ? (
-            <form onSubmit={handleRequestOtp} className="space-y-3.5">
+            <form onSubmit={handleRequestOtp} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  Nom complet du Candidat (optionnel)
+                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-1.5">
+                  Nom complet (optionnel)
                 </label>
                 <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                   <input
                     type="text"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="Ex. : Amine Ben Salah"
-                    className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-slate-900"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-blue-500/10 focus:border-[#1D4ED8] transition-all text-[#0F172A]"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  Adresse Email du Candidat (ou du parent référent)
+                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-1.5">
+                  Adresse email
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                   <input
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="prenom.nom@candidat.tn"
                     required
-                    className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-slate-900"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-blue-500/10 focus:border-[#1D4ED8] transition-all text-[#0F172A]"
                   />
                 </div>
               </div>
 
-              <label className="flex items-start gap-2.5 p-2.5 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer">
+              <label className="flex items-start gap-2.5 p-3 bg-slate-50/80 border border-slate-200/80 rounded-xl cursor-pointer hover:border-slate-300 transition-colors">
                 <input
                   type="checkbox"
                   checked={acceptConsent}
                   onChange={(e) => setAcceptConsent(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  className="mt-0.5 rounded border-slate-300 text-[#0F2A5F] focus:ring-[#1D4ED8]"
                 />
-                <span className="text-[11px] text-slate-700 leading-snug">
-                  Consentement explicite <strong>INPDP (Loi n° 2004-63)</strong> : j’autorise la
-                  fusion de ma session d’orientation et l’analyse OCR/VLM de mon relevé officiel
-                  pour ma candidature NAU.
+                <span className="text-[11px] text-slate-600 leading-snug">
+                  Consentement <strong>INPDP (Loi n° 2004-63)</strong> : j’autorise le traitement
+                  de ma session d’orientation et l’analyse de mon relevé pour ma candidature NAU.
                 </span>
               </label>
 
               {errorMsg && (
-                <div className="text-xs text-red-700 bg-red-50 border border-red-200 p-2.5 rounded-lg">
+                <div className="text-xs text-red-700 bg-red-50 border border-red-200 p-3 rounded-xl">
                   {errorMsg}
                 </div>
               )}
               {feedback && (
-                <div className="text-xs text-blue-700 bg-blue-50 p-2.5 rounded-lg">{feedback}</div>
+                <div className="text-xs text-[#1D4ED8] bg-blue-50 p-3 rounded-xl">{feedback}</div>
               )}
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold shadow-md shadow-blue-500/15 transition-all disabled:opacity-50"
+                className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#0F2A5F] hover:bg-[#173B80] text-white rounded-xl text-sm font-semibold shadow-sm transition-all disabled:opacity-50"
               >
-                <span>{loading ? 'Envoi en cours...' : 'Recevoir mon code Candidat (OTP)'}</span>
+                <span>{loading ? 'Envoi en cours…' : 'Recevoir mon code (OTP)'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
           ) : (
             <form onSubmit={handleVerifyOtp} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  Code de vérification (6 chiffres)
+                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-1.5">
+                  Code à 6 chiffres
                 </label>
                 <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
                   <input
                     type="text"
                     maxLength={6}
@@ -202,19 +201,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
                     onChange={(e) => setCode(e.target.value)}
                     placeholder="123456"
                     required
-                    className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm tracking-widest font-mono text-center focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-slate-900 font-bold"
+                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-base tracking-[0.28em] font-mono text-center focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-blue-500/10 focus:border-[#1D4ED8] transition-all text-[#0F172A] font-bold"
                   />
                 </div>
-                <p className="text-[11px] text-slate-700 mt-1 font-medium">
+                <p className="text-[11px] text-slate-600 mt-1.5 font-medium">
                   Code envoyé à <strong>{email}</strong>
                 </p>
               </div>
 
               {feedback && (
-                <div className="text-xs text-blue-700 bg-blue-50 p-2.5 rounded-lg">{feedback}</div>
+                <div className="text-xs text-[#1D4ED8] bg-blue-50 p-3 rounded-xl">{feedback}</div>
               )}
               {errorMsg && (
-                <div className="text-xs text-red-700 bg-red-50 border border-red-200 p-2.5 rounded-lg">
+                <div className="text-xs text-red-700 bg-red-50 border border-red-200 p-3 rounded-xl">
                   {errorMsg}
                 </div>
               )}
@@ -222,11 +221,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold shadow-md shadow-blue-500/15 transition-all disabled:opacity-50"
+                className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#0F2A5F] hover:bg-[#173B80] text-white rounded-xl text-sm font-semibold shadow-sm transition-all disabled:opacity-50"
               >
-                <span>
-                  {loading ? 'Vérification & fusion...' : 'Activer mon espace Candidat'}
-                </span>
+                <span>{loading ? 'Activation…' : 'Activer mon espace Candidat'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 
@@ -236,7 +233,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
                   setStep('EMAIL');
                   setErrorMsg(null);
                 }}
-                className="w-full text-center text-xs text-slate-500 hover:text-slate-800"
+                className="w-full text-center text-xs text-slate-500 hover:text-[#0F172A]"
               >
                 Modifier l’adresse email
               </button>
@@ -245,17 +242,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
 
           {/* Quick Responsable Demo Login shortcut */}
           <div className="mt-5 pt-4 border-t border-slate-100">
-            <p className="text-[11px] text-slate-700 text-center mb-2 font-medium">
-              Accès démonstration encadrement académique
-            </p>
             <button
               onClick={() => void handleResponsableDemoLogin()}
               disabled={loading}
               type="button"
-              className="w-full flex items-center justify-center gap-2 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-xl text-xs font-semibold transition-colors"
+              className="w-full flex items-center justify-center gap-2 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 disabled:opacity-50 text-slate-700 rounded-xl text-xs font-semibold transition-colors"
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Connexion Démo : Responsable IIT (HITL &amp; Suivi BD)</span>
+              <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E]" />
+              <span>Accès Démo : Responsable IIT</span>
             </button>
           </div>
         </div>

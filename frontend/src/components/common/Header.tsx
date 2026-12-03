@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { GraduationCap, Sparkles, UserCheck, ShieldCheck, Compass } from 'lucide-react';
+import { GraduationCap, Sparkles, UserCheck, ShieldCheck, LogOut } from 'lucide-react';
 import { UserSession } from '@/types';
 
 interface HeaderProps {
@@ -17,127 +17,102 @@ export const Header: React.FC<HeaderProps> = ({ session, onOpenAuth, onLogout })
   const isAuthenticated = Boolean(session && !session.isAnonymous);
 
   return (
-    <header className="border-b border-slate-200 bg-white/90 backdrop-blur sticky top-0 z-40">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-        {/* Brand */}
-        <Link href="/" className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
-            <GraduationCap className="w-6 h-6" />
+    <header className="h-14 border-b border-slate-200/90 bg-white/90 backdrop-blur-md sticky top-0 z-40 flex-shrink-0">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-3">
+        {/* Brand Identity — NAU SmartCampus */}
+        <Link href="/" className="flex items-center gap-2.5 group">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#0F2A5F] to-[#1D4ED8] flex items-center justify-center text-white shadow-sm shadow-[#0F2A5F]/20 group-hover:scale-105 transition-transform">
+            <GraduationCap className="w-5 h-5" />
           </div>
-          <div>
+          <div className="leading-tight">
             <div className="flex items-center gap-1.5">
-              <span className="font-bold text-lg text-slate-900 tracking-tight">SmartCampus AI</span>
-              <span className="text-[10px] uppercase font-semibold tracking-wider px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 border border-blue-200">
-                v3
+              <span className="font-bold text-sm sm:text-base text-[#0F172A] tracking-tight">
+                SmartCampus
+              </span>
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-50 text-[#1D4ED8] border border-blue-200/80">
+                AI
               </span>
             </div>
-            <p className="text-xs text-slate-700 font-medium">IIT · ISB · ISA (Campus NAU Sfax)</p>
+            <div className="hidden sm:flex items-center gap-1 text-[10px] font-semibold text-slate-500">
+              <span className="text-[#1D4ED8]">IIT</span>
+              <span>·</span>
+              <span className="text-[#0F766E]">ISB</span>
+              <span>·</span>
+              <span className="text-[#D97706]">ISA</span>
+              <span className="text-slate-400">· NAU</span>
+            </div>
           </div>
         </Link>
 
-        {/* Navigation — strictly Visitor/Candidate space + Responsable portal */}
-        <nav className="hidden md:flex items-center gap-1">
+        {/* Clean Center Navigation */}
+        <nav
+          aria-label="Navigation principale"
+          className="flex items-center gap-1 bg-slate-100/80 p-1 rounded-xl border border-slate-200/70"
+        >
           <Link
             href="/"
-            className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+            className={`px-2.5 sm:px-3.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
               pathname === '/'
-                ? 'bg-slate-100 text-blue-700 font-semibold'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-white text-[#0F2A5F] shadow-xs'
+                : 'text-slate-600 hover:text-[#0F172A]'
             }`}
           >
-            <span className="flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-blue-600" />
-              Espace Visiteur / Candidat
-            </span>
+            <Sparkles className="w-3.5 h-3.5 text-[#1D4ED8]" />
+            <span>Orientation</span>
           </Link>
           <Link
             href="/responsable"
-            className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+            className={`px-2.5 sm:px-3.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
               pathname.startsWith('/responsable')
-                ? 'bg-slate-100 text-blue-700 font-semibold'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                ? 'bg-white text-[#0F2A5F] shadow-xs'
+                : 'text-slate-600 hover:text-[#0F172A]'
             }`}
           >
-            <span className="flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              Portail Responsable (HITL &amp; BD)
-            </span>
+            <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E]" />
+            <span className="hidden xs:inline sm:inline">Espace Responsable</span>
+            <span className="sm:hidden">Responsable</span>
           </Link>
         </nav>
 
-        {/* Actor Badge & Auth Actions */}
-        <div className="flex items-center gap-2.5">
+        {/* Actor Action */}
+        <div className="flex items-center gap-2">
           {isAuthenticated && session ? (
-            <div className="flex items-center gap-2.5">
-              <div className="hidden sm:block text-right">
-                <div className="text-xs font-semibold text-slate-800">
+            <div className="flex items-center gap-2">
+              <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    session.role === 'RESPONSABLE' ? 'bg-emerald-500' : 'bg-[#1D4ED8]'
+                  }`}
+                />
+                <span className="text-xs font-semibold text-slate-800 max-w-[140px] truncate">
                   {session.fullName || session.email}
-                </div>
-                <div className="text-[10px] uppercase tracking-wider font-semibold flex items-center justify-end gap-1">
-                  {session.role === 'RESPONSABLE' ? (
-                    <span className="text-emerald-700">
-                      Responsable {session.school || 'NAU'}
-                    </span>
-                  ) : (
-                    <span className="text-blue-700">Candidat (Vérifié)</span>
-                  )}
-                </div>
+                </span>
+                <span className="text-[10px] font-bold uppercase text-slate-500">
+                  {session.role === 'RESPONSABLE' ? session.school || 'NAU' : 'Candidat'}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={onLogout}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-red-600 border border-slate-200 rounded-lg hover:bg-red-50 transition-colors"
+                title="Déconnexion"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:text-red-600 border border-slate-200 rounded-xl hover:bg-red-50 hover:border-red-200 transition-colors"
               >
-                Déconnexion
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Déconnexion</span>
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
-              <span className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-                <Compass className="w-3.5 h-3.5 text-blue-600" />
-                Visiteur (Sans compte)
-              </span>
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs sm:text-sm font-medium shadow-sm transition-all shadow-blue-500/10"
-              >
-                <UserCheck className="w-4 h-4" />
-                <span>Devenir Candidat</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[#0F2A5F] hover:bg-[#173B80] text-white rounded-xl text-xs font-semibold shadow-xs transition-all"
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              <span>Espace Candidat</span>
+            </button>
           )}
         </div>
       </div>
-
-      {/* Compact Mobile Navigation (< 768px) */}
-      <nav
-        aria-label="Navigation mobile"
-        className="md:hidden border-t border-slate-100 bg-slate-50/80 px-4 py-1.5 flex items-center gap-1.5"
-      >
-        <Link
-          href="/"
-          className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-            pathname === '/'
-              ? 'bg-white text-blue-700 font-semibold shadow-2xs border border-slate-200/80'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-          }`}
-        >
-          <Sparkles className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
-          <span>Visiteur / Candidat</span>
-        </Link>
-        <Link
-          href="/responsable"
-          className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-            pathname.startsWith('/responsable')
-              ? 'bg-white text-blue-700 font-semibold shadow-2xs border border-slate-200/80'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-          }`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
-          <span>Portail Responsable</span>
-        </Link>
-      </nav>
     </header>
   );
 };

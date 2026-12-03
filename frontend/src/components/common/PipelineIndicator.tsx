@@ -1,6 +1,6 @@
 import React from 'react';
 import { CandidateStatus } from '@/types';
-import { Compass, FileText, CalendarCheck, CheckCircle2 } from 'lucide-react';
+import { Check } from 'lucide-react';
 
 interface PipelineIndicatorProps {
   currentStatus: CandidateStatus;
@@ -37,71 +37,54 @@ export const PipelineIndicator: React.FC<PipelineIndicatorProps> = ({ currentSta
   const currentPhase = getPhaseNumber(currentStatus);
 
   const phases = [
-    {
-      num: 1,
-      title: '1. Visiteur · Découvrir',
-      desc: 'Orientation libre sans compte (élève ou parent)',
-      icon: Compass,
-    },
-    {
-      num: 2,
-      title: '2. Candidat · Préinscription',
-      desc: 'Connexion OTP, Relevé VLM & QCM',
-      icon: FileText,
-    },
-    {
-      num: 3,
-      title: '3. Suivi JARVIS',
-      desc: 'Créneau d’entretien & rappels auto',
-      icon: CalendarCheck,
-    },
-    {
-      num: 4,
-      title: '4. Décision Responsable',
-      desc: 'Entretien & validation humaine signée',
-      icon: CheckCircle2,
-    },
+    { num: 1, title: 'Orientation' },
+    { num: 2, title: 'Dossier & Relevé' },
+    { num: 3, title: 'Entretien' },
+    { num: 4, title: 'Validation NAU' },
   ];
 
   return (
-    <div className="bg-white border-b border-slate-200 py-3 px-4 sm:px-6">
-      <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
+    <div className="bg-white/80 backdrop-blur-xs border-b border-slate-200/80 py-2 px-4 flex-shrink-0">
+      <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 overflow-x-auto scrollbar-none">
         {phases.map((p, idx) => {
-          const Icon = p.icon;
           const isActive = currentPhase === p.num;
           const isDone = currentPhase > p.num;
 
           return (
-            <div key={p.num} className="flex items-center gap-2 min-w-max flex-1">
-              <div
-                className={`flex items-center gap-2.5 px-3 py-1.5 rounded-lg border transition-all ${
-                  isActive
-                    ? 'border-blue-500 bg-blue-50/70 text-blue-900 shadow-xs'
-                    : isDone
-                    ? 'border-emerald-200 bg-emerald-50/50 text-emerald-800'
-                    : 'border-slate-100 bg-slate-50/50 text-slate-400'
-                }`}
-              >
-                <div
-                  className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold ${
+            <React.Fragment key={p.num}>
+              <div className="flex items-center gap-1.5 flex-shrink-0">
+                <span
+                  className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold transition-all ${
                     isActive
-                      ? 'bg-blue-600 text-white'
+                      ? 'bg-[#0F2A5F] text-white ring-4 ring-blue-500/15'
                       : isDone
                       ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-200 text-slate-500'
+                      : 'bg-slate-200/80 text-slate-500'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold leading-tight">{p.title}</div>
-                  <div className="text-[10px] opacity-80 hidden sm:block">{p.desc}</div>
-                </div>
+                  {isDone ? <Check className="w-3 h-3" /> : p.num}
+                </span>
+                <span
+                  className={`text-xs whitespace-nowrap transition-colors ${
+                    isActive
+                      ? 'font-bold text-[#0F2A5F]'
+                      : isDone
+                      ? 'font-semibold text-emerald-700'
+                      : 'font-medium text-slate-400'
+                  }`}
+                >
+                  {p.title}
+                </span>
               </div>
+
               {idx < phases.length - 1 && (
-                <div className="h-0.5 w-4 bg-slate-200 flex-shrink-0 hidden lg:block" />
+                <div
+                  className={`h-px flex-1 min-w-[16px] transition-colors ${
+                    currentPhase > p.num ? 'bg-emerald-300' : 'bg-slate-200'
+                  }`}
+                />
               )}
-            </div>
+            </React.Fragment>
           );
         })}
       </div>
