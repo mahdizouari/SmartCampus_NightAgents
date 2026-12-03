@@ -43,7 +43,7 @@ from app.services.rag_retrieval_service import (
 
 logger = logging.getLogger(__name__)
 
-_SOURCE_REF_RE = re.compile(r"\[Source\s+\d+(?:[^\]]*)\]", re.IGNORECASE)
+_SOURCE_REF_RE = re.compile(r"\[Source\s+(\d+)(?:[^\]]*)\]", re.IGNORECASE)
 
 # Generic school/inquiry tokens that appear across many corpus pages and cannot by
 # themselves prove grounding when none of the query's substantive topic terms match.
@@ -85,8 +85,8 @@ _SPECIFIC_FACTUAL_ACADEMIC_RE = re.compile(
     r"seuil|moyenne\s+minimale|note\s+minimale|عتبة|معدل\s+أدنى|"
     r"date\s+limite|dates\s+limites|calendrier|d[ée]lai|cl[ôo]ture|آخر\s+أجل|آجال|"
     r"bourse|bourses|منحة|بورس|"
-    r"condition|conditions\s+d['’]acc[èe]s|pr[ée]requis|admission|passerelle|passerelles|"
-    r"programme|programmes|sp[ée]cialit[ée]|fili[èe]re|شروط|شعبة|اختصاص|باسرال"
+    r"conditions?\s+d['’]acc[èe]s|conditions?\s+d['’]admission|"
+    r"pr[ée]requis|passerelle|passerelles|شروط\s+(?:القبول|التسجيل)|باسرال"
     r")",
     re.IGNORECASE,
 )
@@ -180,11 +180,26 @@ def has_sufficient_concept_grounding(
         term for term in top_hit.matched_terms if term not in _BOILERPLATE_ANCHOR_TERMS
     ]
 
-    if coverage < 0.35:
-        return False
-    if coverage <= 0.45 and not substantive_matched:
+    # Reject boilerplate-only low-coverage overlaps (e.g. only 'tarif' + 'iit' on an
+    # unindexed Mars parking query) without falsely refusing cross-lingual Arabic/Derja
+    # or long multi-clause queries that matched real substantive domain concepts.
+    if not substantive_matched and coverage <= 0.45:
         return False
     return True
+
+
+def _has_valid_source_ref(answer: str, max_index: int) -> bool:
+    """Return True if answer cites at least one valid [Source N] marker within 1..max_index."""
+    if max_index < 1:
+        return False
+    for match in _SOURCE_REF_RE.finditer(answer):
+        try:
+            idx = int(match.group(1))
+        except ValueError:
+            continue
+        if 1 <= idx <= max_index:
+            return True
+    return False
 
 
 def build_no_match_refusal_reply(
@@ -653,8 +668,8 @@ async def answer_rag_question(
             model_used = "smartcampus-rag-fallback-v1"
             used_fallback = True
 
-    # Ensure explicit [Source N] attribution if live LLM omitted inline source markers
-    if not _SOURCE_REF_RE.search(answer):
+    # Ensure explicit valid [Source N] attribution if live LLM omitted or invented markers
+    if not _has_valid_source_ref(answer, len(citations)):
         answer = answer.rstrip() + _build_source_footer(lang_code, dialect, citations)
 
     effective_crag_status: CragStatus = retrieval.crag_status

@@ -289,6 +289,27 @@ def test_rag_ask_live_ollama_preserves_citations_and_appends_footer_if_missing(
     assert "[Source 1]" in bb["answer"]
     assert hit.source_document in bb["answer"]
 
+    # Case C: Live LLM invents out-of-range [Source 9] -> valid [Source 1] footer still appended
+    mock_llm_bad_src = AsyncMock(
+        return_value=("L'IIT propose GLID, SDIA et ARSI [Source 9].", "aya-expanse:8b")
+    )
+    with (
+        patch(
+            "app.services.rag_retrieval_service.search_knowledge_base",
+            new=AsyncMock(return_value=mock_retrieval),
+        ),
+        patch("app.services.llm_service._call_openai_compatible_api", new=mock_llm_bad_src),
+    ):
+        r_c = client.post(
+            "/api/v1/rag/ask",
+            json={"question": "Quelles sont les spécialités génie informatique à l'IIT ?"},
+        )
+
+    assert r_c.status_code == 200
+    bc = r_c.json()
+    assert "[Source 1]" in bc["answer"]
+    assert hit.source_document in bc["answer"]
+
 
 def test_rag_ask_ollama_unreachable_falls_back_when_enabled_or_raises_502_when_disabled(
     client: TestClient,
@@ -544,6 +565,60 @@ def test_rag_ask_rejects_boilerplate_only_false_positive_overlap(
     assert body["refused"] is True
     assert body["refusal_reason"] == "NO_OFFICIAL_CORPUS_MATCH"
     assert body["citations"] == []
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_lang", "matched_terms"),
+    [
+        (
+            "ما هي مسارات الهندسة الإعلامية المتاحة في المعهد الدولي للتكنولوجيا (IIT) "
+            "وما هو الاعتماد الدولي الحاصلة عليه؟",
+            "ar",
+            ["genie", "informatique", "iit"],
+        ),
+        (
+            "عندي إجازة في الإعلامية (Bac+3)، نجم ندخل ديركت سنة أولى هندسة في الـ IIT؟",
+            "ar-TN",
+            ["licence", "informatique", "genie"],
+        ),
+    ],
+)
+def test_rag_ask_preserves_arabic_and_derja_grounding_with_substantive_matches(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    question: str,
+    expected_lang: str,
+    matched_terms: list[str],
+):
+    """Cross-lingual Arabic/Derja queries with substantive matches must not false-refuse."""
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "mock")
+    cross_lingual_hit = _make_hit(
+        score=0.68,
+        dense_score=0.40,
+        lexical_score=0.52,
+        matched_terms=matched_terms,
+    )
+    mock_retrieval = _make_retrieval_response(
+        query=question,
+        hits=[cross_lingual_hit],
+        crag_status="GROUNDED",
+    )
+
+    assert rag_qa_service.has_sufficient_concept_grounding(question, mock_retrieval) is True
+
+    with patch(
+        "app.services.rag_retrieval_service.search_knowledge_base",
+        new=AsyncMock(return_value=mock_retrieval),
+    ):
+        resp = client.post("/api/v1/rag/ask", json={"question": question})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["detected_language"] == expected_lang
+    assert body["crag_status"] == "GROUNDED"
+    assert body["has_grounding"] is True
+    assert body["refused"] is False
+    assert len(body["citations"]) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -820,6 +895,39 @@ async def test_vision_supervisor_propagates_crag_status_enriched_citations_and_n
     )
     assert res_greet.crag_status is None
     assert res_greet.has_grounding is None
+
+    # 6. NO_MATCH on 1.5_Advisor advisory query does NOT hijack into crag_guard refusal
+    with (
+        patch(
+            "app.services.rag_retrieval_service.search_knowledge_base",
+            new=AsyncMock(return_value=no_match_res),
+        ),
+        patch(
+            "app.services.llm_service._call_openai_compatible_api",
+            new=AsyncMock(
+                return_value=(
+                    "Pour bien vous orienter à l'ISB, quelle est votre section du Bac ?",
+                    "aya-expanse:8b",
+                )
+            ),
+        ) as mock_llm_adv,
+    ):
+        res_adv = await llm_service.generate_chat_reply(
+            ChatMessageRequest(
+                message="Je suis bachelier, pouvez-vous me conseiller une filière à l'ISB ?",
+                campus_scope="ISB",
+            ),
+            session_id="sa63-sup-advisor-nomatch",
+            db=mock_db,
+        )
+
+    mock_llm_adv.assert_awaited_once()
+    assert res_adv.sub_agent == "1.5_Advisor"
+    assert res_adv.crag_status == "NO_MATCH"
+    assert res_adv.has_grounding is False
+    assert res_adv.citations == []
+    assert res_adv.provider != "crag_guard"
+    assert "section du Bac" in res_adv.reply_text
 
 
 def test_rag_qa_helper_functions_direct_contracts():

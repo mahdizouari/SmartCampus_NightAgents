@@ -473,6 +473,7 @@ Implémenté dans `backend/app/api/v1/endpoints/rag.py`, `backend/app/services/r
     "provider": "ollama",
     "model": "bge-m3",
     "dimension": 1024,
+    "base_url": "http://host.docker.internal:11434/v1",
     "fallback_to_mock": true
   },
   "reranker_model": "BAAI/bge-reranker-v2-m3",
@@ -557,9 +558,9 @@ Implémenté dans `backend/app/api/v1/endpoints/rag.py`, `backend/app/services/r
   * Si aucun passage du corpus officiel n'atteint le seuil de pertinence (`refusal_reason: "NO_OFFICIAL_CORPUS_MATCH"`) ou si le garde-fou d'entrée bloque la requête (injection de prompt, tentative de contournement HITL), aucun appel LLM n'est effectué et `citations` reste vide (`[]`) :
 ```json
 {
-  "question": "Combien coûte la faculté de médecine à l'IIT ?",
-  "normalized_query": "combien coute la faculte de medecine a l'iit ?",
-  "answer": "Je ne dispose d'aucun document officiel confirmant cette information dans le corpus actuel de l'établissement (IIT / ISB / ISA). Afin d'éviter toute approximation sur les programmes, tarifs ou conditions d'admission, je vous invite à contacter directement le Responsable pédagogique ou le service des admissions NAU.",
+  "question": "Quel est le tarif exact du parking souterrain à l'IIT ?",
+  "normalized_query": "Quel est le tarif exact du parking souterrain à l'IIT ?",
+  "answer": "Je ne dispose d'aucun passage officiel dans le corpus actuel de NAU (IIT / ISB / ISA) permettant de confirmer cette information. Afin de ne jamais inventer de frais, seuils d'admission, dates limites ou conditions non vérifiées, je ne peux pas répondre sans source officielle. Veuillez confirmer directement auprès du NAU Responsable ou du secrétariat administratif de l'établissement.",
   "sub_agent": "1.2_Librarian",
   "campus_scope": "all",
   "detected_language": "fr",
@@ -573,8 +574,8 @@ Implémenté dans `backend/app/api/v1/endpoints/rag.py`, `backend/app/services/r
   "reranker_used": false,
   "guardrail_triggered": false,
   "guardrail_action": null,
-  "provider": "deterministic-crag",
-  "model_used": "no-match-refusal",
+  "provider": "crag_guard",
+  "model_used": "deterministic-refusal",
   "used_fallback": true,
   "retrieval_latency_ms": 18,
   "total_latency_ms": 19,
