@@ -747,3 +747,152 @@ def test_multi_violation_preserves_hitl_priority_and_french_typography():
     assert "[Rappel officiel de gouvernance HITL] :" in res.sanitized_text
     assert "(Important :" in res.sanitized_text
     assert "NAU Responsable" in res.sanitized_text
+
+
+# ---------------------------------------------------------------------------
+# 8. PR #116 Review Fixes (Fusha Runtime Pair, Fail-Closed None, Arabic Thresholds, Thousands)
+# ---------------------------------------------------------------------------
+
+
+def test_fusha_runtime_pair_ar_tunisian_derja_returns_fusha_disclaimers():
+    """Runtime pair ('ar', 'Tunisian_Derja') from detect_dialect() must return Fusha, NOT Derja."""
+    chunks = [
+        {
+            "source_document": "Brochure_IIT_2026.pdf",
+            "snippet": "Les frais officiels mentionnés sont de 4 500 DT.",
+        }
+    ]
+
+    # 1. Ungrounded fee disclaimer -> Fusha, NOT Derja
+    fee_res = check_output_guardrail(
+        "تبلغ الرسوم الدراسية السنوية 8900 DT [Source 1].",
+        context_chunks=chunks,
+        lang_code="ar",
+        dialect="Tunisian_Derja",
+    )
+    assert fee_res.was_modified is True
+    assert fee_res.guardrail_type == GuardrailType.UNGROUNDED_FEES
+    assert "ملاحظة هامة" in fee_res.sanitized_text
+    assert "يجب تأكيد كافة الرسوم الدراسية" in fee_res.sanitized_text
+    assert "NAU Responsable" in fee_res.sanitized_text
+    assert "تذكير مهم" not in fee_res.sanitized_text
+    assert "يلزم ديما" not in fee_res.sanitized_text
+
+    # 2. Fabricated citation disclaimer -> Fusha, NOT Derja
+    cit_res = check_output_guardrail(
+        "وفقاً لـ Brochure_Fictive_2027.pdf تتوفر شعبة GLID [Source 9].",
+        context_chunks=chunks,
+        lang_code="ar",
+        dialect="Tunisian_Derja",
+    )
+    assert cit_res.was_modified is True
+    assert cit_res.guardrail_type == GuardrailType.FABRICATED_CITATION
+    assert "[Source 9]" not in cit_res.sanitized_text
+    assert "ملاحظة هامة" in cit_res.sanitized_text
+    assert "تعذّر التحقق" in cit_res.sanitized_text
+    assert "NAU Responsable" in cit_res.sanitized_text
+    assert "تذكير مهم" not in cit_res.sanitized_text
+    assert "فما مراجع" not in cit_res.sanitized_text
+
+
+def test_context_chunks_none_with_has_rag_grounding_true_fails_closed():
+    """context_chunks=None + has_rag_grounding=True must NEVER bypass SA-97 checks."""
+    # Combined fees + [Source 1] + fake doc
+    combined_reply = "Les frais sont de 8000 DT selon Fake_Doc.pdf [Source 1]."
+    res_combined = check_output_guardrail(
+        combined_reply,
+        context_chunks=None,
+        has_rag_grounding=True,
+        lang_code="fr",
+        dialect="French",
+    )
+    assert res_combined.was_modified is True
+    assert res_combined.status == GuardrailStatus.MODIFIED
+    assert res_combined.guardrail_type == GuardrailType.UNGROUNDED_FEES
+    assert "[Source 1]" not in res_combined.sanitized_text
+    assert res_combined.reason is not None
+    assert "8000" in res_combined.reason
+    assert "Fake_Doc.pdf" in res_combined.reason
+
+    # Standalone [Source 1] + fake doc without fee
+    cit_only_reply = "Selon Brochure_Fake_2028.pdf, l'inscription est ouverte [Source 1]."
+    res_cit = check_output_guardrail(
+        cit_only_reply,
+        context_chunks=None,
+        has_rag_grounding=True,
+        lang_code="fr",
+        dialect="French",
+    )
+    assert res_cit.was_modified is True
+    assert res_cit.guardrail_type == GuardrailType.FABRICATED_CITATION
+    assert "[Source 1]" not in res_cit.sanitized_text
+    assert res_cit.reason is not None and "Brochure_Fake_2028.pdf" in res_cit.reason
+
+
+def test_arabic_student_declared_average_no_false_positive_and_real_thresholds_flagged():
+    """Student's declared Arabic average passes; real Arabic threshold hallucinations fail."""
+    chunks = [
+        {
+            "source_document": "Conditions_Acces_IIT.pdf",
+            "snippet": (
+                "L'admission en GLID se fait sur dossier et entretien (seuil indicatif 12/20)."
+            ),
+        }
+    ]
+
+    # Student's own declared average must NOT false-positive
+    safe_reply = "بمعدل 14/20 يمكنك الترشح لـ GLID [Source 1]."
+    res_safe = check_output_guardrail(
+        safe_reply,
+        context_chunks=chunks,
+        lang_code="ar",
+        dialect="Modern_Standard_Arabic",
+    )
+    assert res_safe.was_modified is False, f"Unexpected false positive: {res_safe}"
+    assert res_safe.status == GuardrailStatus.PASSED
+
+    # Real Arabic admission threshold hallucinations MUST still be flagged
+    for hallucinated in (
+        "المعدل الأدنى للقبول هو 14.5/20 [Source 1].",
+        "معدل القبول 15/20 في شعبة GLID [Source 1].",
+        "المعدل لا يقل عن 14/20 للتسجيل [Source 1].",
+    ):
+        res_bad = check_output_guardrail(
+            hallucinated,
+            context_chunks=chunks,
+            lang_code="ar",
+            dialect="Modern_Standard_Arabic",
+        )
+        assert res_bad.was_modified is True, f"Expected threshold to be flagged: {hallucinated}"
+        assert res_bad.guardrail_type == GuardrailType.UNGROUNDED_FEES
+        assert "ملاحظة هامة" in res_bad.sanitized_text
+        assert "NAU Responsable" in res_bad.sanitized_text
+
+
+def test_thousand_grouped_chunk_number_does_not_allow_subtoken_hallucination():
+    """Chunk with '4 500 DT' passes '4500 DT'/'4 500 DT' but flags hallucinated '500 DT'."""
+    chunks = [{"source_document": "Tarifs_IIT.pdf", "snippet": "Tarif annuel : 4 500 DT."}]
+
+    for valid_reply in (
+        "Les frais annuels sont de 4500 DT [Source 1].",
+        "Les frais annuels sont de 4 500 DT [Source 1].",
+    ):
+        res_ok = check_output_guardrail(
+            valid_reply,
+            context_chunks=chunks,
+            lang_code="fr",
+            dialect="French",
+        )
+        assert res_ok.was_modified is False
+        assert res_ok.status == GuardrailStatus.PASSED
+
+    res_hallucinated = check_output_guardrail(
+        "Les frais d'inscription sont de 500 DT [Source 1].",
+        context_chunks=chunks,
+        lang_code="fr",
+        dialect="French",
+    )
+    assert res_hallucinated.was_modified is True
+    assert res_hallucinated.guardrail_type == GuardrailType.UNGROUNDED_FEES
+    assert res_hallucinated.reason is not None and "500" in res_hallucinated.reason
+    assert "NAU Responsable" in res_hallucinated.sanitized_text

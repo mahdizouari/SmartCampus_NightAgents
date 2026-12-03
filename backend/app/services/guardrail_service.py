@@ -277,17 +277,16 @@ ADMISSION_THRESHOLD_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?:معدل\s+(?:أدنى|أدني|القبول|مطلوب)|الحد\s+الأدنى\s+للمعدل|"
-        r"عتبة\s+(?:القبول|التسجيل)|معدل)"
-        r"\s*(?:هو\s+|لا\s+يقل\s+عن\s+|>=?\s*|≥\s*|:\s*)?"
-        r"(\d{1,2}(?:[.,]\d{1,2})?)\s*/\s*20",
+        r"(?:(?:ال)?معدل\s+(?:ال)?(?:أدنى|أدني|قبول|مطلوب)|الحد\s+الأدنى\s+للمعدل|"
+        r"عتبة\s+(?:القبول|التسجيل))"
+        r"(?:\s+(?:للقبول|للتسجيل))?"
+        r"\s*(?:هو\s+(?:معدل\s+)?|لا\s+يقل\s+عن\s+|>=?\s*|≥\s*|:\s*)?"
+        r"(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*/\s*20)?",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?:معدل\s+(?:أدنى|أدني|القبول|مطلوب)|الحد\s+الأدنى\s+للمعدل|"
-        r"عتبة\s+(?:القبول|التسجيل))"
-        r"\s*(?:هو\s+|لا\s+يقل\s+عن\s+|>=?\s*|≥\s*|:\s*)?"
-        r"(\d{1,2}(?:[.,]\d{1,2})?)",
+        r"(?:ال)?معدل\s+(?:لا\s+يقل\s+عن\s+|>=?\s*|≥\s*)"
+        r"(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*/\s*20)?",
         re.IGNORECASE,
     ),
     re.compile(
@@ -473,10 +472,10 @@ def build_hitl_disclaimer(lang_code: str, dialect: DetectedDialect | str) -> str
 
 def build_ungrounded_fee_disclaimer(lang_code: str, dialect: DetectedDialect | str) -> str:
     """Caveat appended when tuition fees or thresholds are ungrounded in official RAG context."""
-    if lang_code == "ar-TN-arabizi" or dialect == "Arabizi":
+    if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
         return (
-            "\n(Tadhkir mohem: ay frais, seuils d'admission walla dates limites lezem dima "
-            "t2akedhom directement m3a el NAU Responsable walla el secrétariat mte3 NAU)."
+            "\n(ملاحظة هامة: يجب تأكيد كافة الرسوم الدراسية وعتبات القبول والمواعيد النهائية "
+            "حصراً لدى مسؤول NAU (NAU Responsable) أو مصلحة التسجيل التابعة لمجمع NAU)."
         )
 
     if lang_code == "ar-TN" or dialect == "Tunisian_Derja":
@@ -485,10 +484,10 @@ def build_ungrounded_fee_disclaimer(lang_code: str, dialect: DetectedDialect | s
             "مع مسؤول الـ NAU (NAU Responsable) ولا إدارة الـ NAU)."
         )
 
-    if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
+    if lang_code == "ar-TN-arabizi" or dialect == "Arabizi":
         return (
-            "\n(ملاحظة هامة: يجب تأكيد كافة الرسوم الدراسية وعتبات القبول والمواعيد النهائية "
-            "حصراً لدى مسؤول NAU (NAU Responsable) أو مصلحة التسجيل التابعة لمجمع NAU)."
+            "\n(Tadhkir mohem: ay frais, seuils d'admission walla dates limites lezem dima "
+            "t2akedhom directement m3a el NAU Responsable walla el secrétariat mte3 NAU)."
         )
 
     return (
@@ -503,11 +502,10 @@ def build_fabricated_citation_disclaimer(
     dialect: DetectedDialect | str,
 ) -> str:
     """Caveat appended when fabricated or out-of-range source citations are detected."""
-    if lang_code == "ar-TN-arabizi" or dialect == "Arabizi":
+    if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
         return (
-            "\n(Tadhkir mohem: fama références walla documents ma najamnech n2akdouhom mel "
-            "sources officielles el mawjoudin ; bellehi thabet el ma3louma directement m3a "
-            "el NAU Responsable)."
+            "\n(ملاحظة هامة: تعذّر التحقق من بعض المراجع الوثائقية المذكورة ضمن المقاطع الرسمية "
+            "المتوفرة؛ يُرجى تأكيد المعلومة مباشرة لدى مسؤول NAU (NAU Responsable))."
         )
 
     if lang_code == "ar-TN" or dialect == "Tunisian_Derja":
@@ -516,10 +514,11 @@ def build_fabricated_citation_disclaimer(
             "بربي أكد المعلومة مباشرة مع مسؤول الـ NAU (NAU Responsable))."
         )
 
-    if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
+    if lang_code == "ar-TN-arabizi" or dialect == "Arabizi":
         return (
-            "\n(ملاحظة هامة: تعذّر التحقق من بعض المراجع الوثائقية المذكورة ضمن المقاطع الرسمية "
-            "المتوفرة؛ يُرجى تأكيد المعلومة مباشرة لدى مسؤول NAU (NAU Responsable))."
+            "\n(Tadhkir mohem: fama références walla documents ma najamnech n2akdouhom mel "
+            "sources officielles el mawjoudin ; bellehi thabet el ma3louma directement m3a "
+            "el NAU Responsable)."
         )
 
     return (
@@ -665,13 +664,6 @@ def _collect_chunk_grounding_index(
     for match in _CORPUS_NUMBER_TOKEN_RE.finditer(ascii_text):
         token = match.group(0)
         corpus_numbers.update(_normalize_numeric_candidates(token, allow_thousand_dot=True))
-        # Also include space-separated sub-numbers so adjacent numbers aren't lost
-        if any(ws in token for ws in (" ", "\u00a0", "\u202f")):
-            for sub in re.split(r"[\s\u00a0\u202f]+", token):
-                if sub:
-                    corpus_numbers.update(
-                        _normalize_numeric_candidates(sub, allow_thousand_dot=True)
-                    )
 
     return corpus_numbers, chunk_titles, combined_text
 
@@ -987,9 +979,11 @@ def check_output_guardrail(
         else []
     )
     has_chunks = len(normalized_chunks) > 0
-    # Explicitly empty `context_chunks=[]` always behaves as ungrounded, even if
-    # `has_rag_grounding=True` was passed.
-    effective_has_grounding = has_chunks or (has_rag_grounding and context_chunks is None)
+    # Fail closed: SA-97 grounding verification requires actual retrieved chunks.
+    # Even if `has_rag_grounding=True` is passed with `context_chunks=None` or `[]`,
+    # ungrounded fees, thresholds, `[Source N]`, and fabricated document citations are checked.
+    _ = has_rag_grounding
+    effective_has_grounding = has_chunks
 
     corpus_numbers: set[str] = set()
     chunk_titles: list[str] = []

@@ -1732,7 +1732,7 @@ class VisionSupervisor:
 
         output_guard = check_output_guardrail(
             draft_reply,
-            context_chunks=state.get("retrieved_chunks") or state.get("citations") or None,
+            context_chunks=state.get("retrieved_chunks") or state.get("citations") or [],
             has_rag_grounding=bool(state.get("has_grounding")),
             lang_code=lang_code,
             dialect=dialect,
@@ -1979,7 +1979,7 @@ class VisionSupervisor:
             guard_res = check_output_guardrail(
                 raw_prompt_reply,
                 context_chunks=(
-                    final_state.get("retrieved_chunks") or final_state.get("citations") or None
+                    final_state.get("retrieved_chunks") or final_state.get("citations") or []
                 ),
                 has_rag_grounding=bool(final_state.get("has_grounding")),
                 lang_code=detected_language,
