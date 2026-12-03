@@ -1058,3 +1058,22 @@ def test_catalog_chunks_ground_query_rejects_unindexed_concept_paired_with_progr
         )
         is True
     )
+    # Polite greetings and conversational lead-in verbs MUST NOT trigger false NO_MATCH on ISB/ISA
+    isb_chunks = [
+        {
+            "chunk_id": "catalog-isb-lic-finance",
+            "snippet": (
+                "Licence Finance & Comptabilité [ISB-LIC-FINANCE] "
+                "(ISB, Bachelor en Finance et Comptabilité, 3 ans). "
+                "Source officielle: Catalogue PostgreSQL NAU — ISB."
+            ),
+        }
+    ]
+    for valid_polite_query in (
+        "Bonjour, quelles sont les formations de l'ISB ?",
+        "Parle-moi de la licence finance à l'ISB",
+        "Bellehi chnowa les formations fi ISB ?",
+    ):
+        assert (
+            agent_tools_service.catalog_chunks_ground_query(valid_polite_query, isb_chunks) is True
+        ), f"Unexpected false NO_MATCH on polite catalog query: {valid_polite_query}"

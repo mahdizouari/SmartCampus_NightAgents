@@ -619,6 +619,69 @@ _GENERIC_CATALOG_QUERY_TOKENS: frozenset[str] = frozenset(
         "comment",
         "quand",
         "estce",
+        # Polite greetings & conversational request verbs (FR / Arabizi / EN)
+        "bonjour",
+        "bonsoir",
+        "salut",
+        "merci",
+        "hello",
+        "please",
+        "about",
+        "salam",
+        "aslema",
+        "marhba",
+        "bellehi",
+        "brabi",
+        "parle",
+        "parler",
+        "donne",
+        "donner",
+        "donnez",
+        "explique",
+        "expliquer",
+        "expliquez",
+        "presente",
+        "presenter",
+        "presentez",
+        "cherche",
+        "chercher",
+        "souhaite",
+        "souhaiterais",
+        "aimerais",
+        "pouvez",
+        "pourriez",
+        "voudrait",
+        "voulais",
+        "detaille",
+        "detailler",
+        "renseignement",
+        "renseignements",
+        "question",
+        "questions",
+        "besoin",
+        "interesse",
+        "interesses",
+        "propos",
+        "concernant",
+        "sujet",
+        "offre",
+        "offres",
+        "disponibilite",
+        "disponibilites",
+        "possible",
+        "possibles",
+        "existantes",
+        "existants",
+        "trouver",
+        "choisir",
+        "hesite",
+        "recommande",
+        "recommandes",
+        "recommandation",
+        "conseille",
+        "conseil",
+        "orientation",
+        "orienter",
     }
 )
 
@@ -669,10 +732,11 @@ def catalog_chunks_ground_query(query: str, chunks: list[dict[str, Any]]) -> boo
     # "harvard", "bourse"), require overlap with the catalog snippets so unindexed claims
     # paired with a valid program code cannot promote a RAG NO_MATCH into GROUNDED.
     norm_query = _strip_latin_accents(raw_query.lower())
+    ignored_tokens = _GENERIC_CATALOG_QUERY_TOKENS | rag_retrieval_service._CONVERSATIONAL_STOPWORDS
     extra_concepts = [
         tok
         for tok in re.findall(r"\b[a-z]{5,}\b", norm_query)
-        if tok not in _GENERIC_CATALOG_QUERY_TOKENS
+        if tok not in ignored_tokens
     ]
     if extra_concepts and not any(tok in combined_catalog_text for tok in extra_concepts):
         return False
