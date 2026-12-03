@@ -23,10 +23,11 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -35,13 +36,24 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.deps import VISITOR_ROLE_ALIASES, is_candidate_role
 from app.models.catalog import Program, ProgramPrerequisite
-from app.models.users import Candidate, CandidateDocument, CandidateProfile, DeclaredGrade
+from app.models.users import (
+    AuditLog,
+    Candidate,
+    CandidateDocument,
+    CandidateProfile,
+    DeclaredGrade,
+)
 from app.schemas.agent import (
+    FORBIDDEN_AGENT_STATUSES,
+    ActionGuardDecision,
+    ActionGuardProtocol,
     AgentToolSpec,
     CampusScope,
     OutboxHandoffSpec,
     SchoolCodeLower,
+    ToolCallRecord,
     ToolExecutionContext,
     ToolExecutionResult,
     ToolPermissionLevel,
@@ -174,7 +186,17 @@ _PROGRAM_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _STANDALONE_LICENCE_RE = re.compile(
-    r"\b(?:licence|licences)\b|ليسونس|إجازة|اجازة",
+    r"\blicence\b|ليسونس|إجازة|اجازة",
+    re.IGNORECASE,
+)
+_PLURAL_LICENCES_RE = re.compile(
+    r"\blicences\b",
+    re.IGNORECASE,
+)
+_STUDENT_LICENCE_DECLARATION_RE = re.compile(
+    r"\b(?:j['’]ai\s+une\s+licence|avec\s+une\s+licence|titulaire\s+d['’]une\s+licence|"
+    r"apr[èe]s\s+une\s+licence|dipl[ôo]m[ée]e?\s+d['’]une\s+licence|3andi\s+licence)\b|"
+    r"عندي\s+(?:ليسونس|إجازة|اجازة)",
     re.IGNORECASE,
 )
 
@@ -193,14 +215,15 @@ _COMPARISON_CUES_RE = re.compile(
     re.IGNORECASE,
 )
 _CATALOG_LIST_CUES_RE = re.compile(
-    r"\b(?:liste\s+des?\s+(?:fili[èe]res?|formations?|programmes?|sp[ée]cialit[ée]s?)|"
+    r"\b(?:liste\s+des?\s+(?:fili[èe]res?|formations?|programmes?|sp[ée]cialit[ée]s?|licences?|mast[èe]res?|masters?)|"
     r"catalogue|"
-    r"toutes\s+les\s+(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?)|"
-    r"quelles?\s+(?:sont\s+)?les\s+(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?)|"
-    r"(?:fili[èe]res?|formations?|programmes?|sp[ée]cialit[ée]s?)\s+"
+    r"toutes\s+les\s+(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?|licences?|mast[èe]res?|masters?)|"
+    r"quelles?\s+(?:sont\s+)?les\s+(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?|licences?|mast[èe]res?|masters?)|"
+    r"(?:fili[èe]res?|formations?|programmes?|sp[ée]cialit[ée]s?|licences|mast[èe]res|masters)\s+"
+    r"(?:d['’]ing[ée]nieur\w*\s+)?"
     r"(?:disponibles?|propos[ée]e?s?|de\s+l['’]|d['’]|[àa]\s+l['’])|"
     r"(?:chnowa|chnouma|chnoua|chnouwa)\s+(?:les\s+)?"
-    r"(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?))\b|"
+    r"(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?|licences?|mast[èe]res?|masters?))\b|"
     r"(?:قائمة|ما\s+هي|شنوة|شنية|شنيما|شنوما)\s+"
     r"(?:الشعب|التخصصات|التكوينات|البرامج|الاختصاصات|الفروع|"
     r"الفيليارات|فيليارات|الفورماسيونات|فورماسيونات|السباسياليتيات|سباسياليتيات)|"
@@ -354,8 +377,16 @@ def _extract_program_codes_from_text(
         if pattern.search(text_val) and code not in found:
             found.append(code)
 
-    # Support contextual standalone "Licence" / "ليسونس" / "إجازة" (e.g. "Prépa vs Licence")
-    if _STANDALONE_LICENCE_RE.search(text_val) and not any("-LIC-" in c for c in found):
+    # Support contextual standalone singular "Licence" / "ليسونس" / "إجازة" (e.g. Prépa vs Licence)
+    # Never inject a single hardcoded -LIC- code for plural "licences", catalog-listing queries,
+    # or student diploma declarations ("J'ai une licence, quelles sont les formations...").
+    if (
+        _STANDALONE_LICENCE_RE.search(text_val)
+        and not _PLURAL_LICENCES_RE.search(text_val)
+        and not _STUDENT_LICENCE_DECLARATION_RE.search(text_val)
+        and not _CATALOG_LIST_CUES_RE.search(text_val)
+        and not any("-LIC-" in c for c in found)
+    ):
         if "IIT-PREPA" in found or school_code == "iit" or _COMPARISON_CUES_RE.search(text_val):
             default_lic = "ISB-LIC-BUSINESS" if (
                 school_code == "isb" and "IIT-PREPA" not in found
@@ -366,6 +397,24 @@ def _extract_program_codes_from_text(
             found.append("ISB-LIC-BUSINESS")
 
     return found
+
+
+def _extract_requested_degree_level(message: str) -> DegreeLevel | None:
+    """Infer an optional catalog degree_level filter for listing queries (e.g. 'les licences')."""
+    if re.search(
+        r"\b(?:formations?|fili[èe]res?|programmes?|cycles?)\s+d['’]ing[ée]nieur\w*\b",
+        message,
+        re.IGNORECASE,
+    ):
+        return "cycle_ingenieur"
+    if (
+        _PLURAL_LICENCES_RE.search(message)
+        and not _STUDENT_LICENCE_DECLARATION_RE.search(message)
+    ):
+        return "licence"
+    if re.search(r"\b(?:mast[èe]res?|masters?)\b", message, re.IGNORECASE):
+        return "master"
+    return None
 
 
 def _build_catalog_source_attribution(
@@ -402,6 +451,195 @@ def is_empty_tool_result_data(data: Any) -> bool:
     return False
 
 
+_KNOWN_CATALOG_ACRONYMS: frozenset[str] = frozenset(
+    {
+        "IIT",
+        "ISB",
+        "ISA",
+        "NAU",
+        "BAC",
+        "LMD",
+        "GLID",
+        "SDIA",
+        "DSIA",
+        "ARSI",
+        "INFO",
+        "BIG",
+        "BI",
+        "IA",
+        "AI",
+        "IT",
+        "DT",
+        "TND",
+        "EUR",
+        "USD",
+        "FR",
+        "EN",
+        "AR",
+        "TN",
+    }
+)
+_GENERIC_CATALOG_QUERY_TOKENS: frozenset[str] = frozenset(
+    {
+        "quel",
+        "quels",
+        "quelle",
+        "quelles",
+        "sont",
+        "pour",
+        "avec",
+        "sans",
+        "dans",
+        "chez",
+        "nous",
+        "vous",
+        "leur",
+        "leurs",
+        "cette",
+        "tous",
+        "toutes",
+        "tout",
+        "plus",
+        "moins",
+        "etre",
+        "avoir",
+        "faire",
+        "peut",
+        "peux",
+        "veut",
+        "veux",
+        "voudrais",
+        "savoir",
+        "connaitre",
+        "propose",
+        "proposee",
+        "proposees",
+        "proposes",
+        "disponible",
+        "disponibles",
+        "existe",
+        "formation",
+        "formations",
+        "filiere",
+        "filieres",
+        "programme",
+        "programmes",
+        "specialite",
+        "specialites",
+        "parcours",
+        "cycle",
+        "cycles",
+        "ingenieur",
+        "ingenierie",
+        "licence",
+        "licences",
+        "prepa",
+        "preparatoire",
+        "master",
+        "masters",
+        "mastere",
+        "masteres",
+        "architecture",
+        "ecole",
+        "ecoles",
+        "campus",
+        "catalogue",
+        "liste",
+        "detail",
+        "details",
+        "info",
+        "infos",
+        "information",
+        "informations",
+        "tarif",
+        "tarifs",
+        "frais",
+        "cout",
+        "coute",
+        "prix",
+        "scolarite",
+        "inscription",
+        "admission",
+        "condition",
+        "conditions",
+        "prerequis",
+        "moyenne",
+        "seuil",
+        "note",
+        "notes",
+        "acces",
+        "passerelle",
+        "compare",
+        "comparer",
+        "comparaison",
+        "difference",
+        "versus",
+        "chnowa",
+        "chnouma",
+        "chnoua",
+        "chnouwa",
+        "far9",
+        "khir",
+        "mte3",
+        "kifech",
+        "9adech",
+        "qadech",
+        "flous",
+        "glid",
+        "sdia",
+        "dsia",
+        "arsi",
+        "civil",
+        "genie",
+        "industriel",
+        "mecanique",
+        "procedes",
+        "telecom",
+        "informatique",
+        "business",
+        "finance",
+        "marketing",
+        "management",
+        "diplome",
+        "diplomes",
+        "etude",
+        "etudes",
+        "etudiant",
+        "etudiants",
+        "duree",
+        "annee",
+        "annees",
+        "campagne",
+        "campagnes",
+        "session",
+        "sessions",
+        "modalite",
+        "modalites",
+        "combien",
+        "comment",
+        "quand",
+        "estce",
+    }
+)
+
+
+def _strip_latin_accents(value: str) -> str:
+    return (
+        value.replace("é", "e")
+        .replace("è", "e")
+        .replace("ê", "e")
+        .replace("ë", "e")
+        .replace("à", "a")
+        .replace("â", "a")
+        .replace("î", "i")
+        .replace("ï", "i")
+        .replace("ô", "o")
+        .replace("ù", "u")
+        .replace("û", "u")
+        .replace("ç", "c")
+    )
+
+
 def catalog_chunks_ground_query(query: str, chunks: list[dict[str, Any]]) -> bool:
     """Verify PostgreSQL catalog chunks genuinely ground the query without off-catalog hijacks."""
     catalog_snippets = [
@@ -413,11 +651,32 @@ def catalog_chunks_ground_query(query: str, chunks: list[dict[str, Any]]) -> boo
     if not catalog_snippets:
         return False
 
-    combined_catalog_text = " ".join(catalog_snippets).lower()
-    for match in _OFF_CATALOG_CONCEPT_RE.finditer(query or ""):
-        concept = match.group(0).strip().lower()
+    combined_catalog_text = _strip_latin_accents(" ".join(catalog_snippets).lower())
+    raw_query = query or ""
+
+    # 1. Fast reject on known off-catalog concepts absent from snippets
+    for match in _OFF_CATALOG_CONCEPT_RE.finditer(raw_query):
+        concept = _strip_latin_accents(match.group(0).strip().lower())
         if concept and concept not in combined_catalog_text:
             return False
+
+    # 2. Reject unknown uppercase external acronyms (e.g. MIT, MBA, USA) absent from snippets
+    for acr in re.findall(r"\b[A-Z]{2,6}\b", raw_query):
+        if acr not in _KNOWN_CATALOG_ACRONYMS and acr.lower() not in combined_catalog_text:
+            return False
+
+    # 3. For substantive non-generic Latin/French query tokens (e.g. "double", "erasmus",
+    # "harvard", "bourse"), require overlap with the catalog snippets so unindexed claims
+    # paired with a valid program code cannot promote a RAG NO_MATCH into GROUNDED.
+    norm_query = _strip_latin_accents(raw_query.lower())
+    extra_concepts = [
+        tok
+        for tok in re.findall(r"\b[a-z]{5,}\b", norm_query)
+        if tok not in _GENERIC_CATALOG_QUERY_TOKENS
+    ]
+    if extra_concepts and not any(tok in combined_catalog_text for tok in extra_concepts):
+        return False
+
     return True
 
 
@@ -999,6 +1258,12 @@ def _campaign_to_tool_item(camp: Any) -> CampaignToolItem:
     )
 
 
+def _format_exact_amount(amount: float) -> str:
+    """Format a monetary amount without rounding decimals (trims only trailing .00)."""
+    formatted = f"{float(amount):f}".rstrip("0").rstrip(".")
+    return formatted or "0"
+
+
 def _format_catalog_structured_snippet(
     prog: ProgramSummaryToolItem,
     *,
@@ -1026,7 +1291,7 @@ def _format_catalog_structured_snippet(
         parts.append("Prérequis: " + " ; ".join(pr_items) + ".")
     if fees:
         fee_items = [
-            f"{f.academic_year}: {f.tuition_amount:.0f} {f.currency}"
+            f"{f.academic_year}: {_format_exact_amount(f.tuition_amount)} {f.currency}"
             + (f" ({f.payment_schedule})" if f.payment_schedule else "")
             for f in fees[:2]
         ]
@@ -1084,7 +1349,11 @@ async def _resolve_program_identifier(
             if matches:
                 return str(matches[0].code)
         except Exception:
-            pass
+            if isinstance(db, AsyncSession):
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
 
     return upper
 
@@ -1521,6 +1790,11 @@ async def _handle_get_program_prereqs_and_fees(
                 if getattr(c, "program_id", None) in (None, prog_id)
             ]
     except Exception:
+        if isinstance(context.db, AsyncSession):
+            try:
+                await context.db.rollback()
+            except Exception:
+                pass
         raw_campaigns = []
 
     today = date.today()
@@ -2347,6 +2621,140 @@ class AgentToolDispatcher:
             action_prompt=outcome.action_prompt,
         )
 
+    async def execute_secured(
+        self,
+        sub_agent: VisionSubAgent,
+        tool_name: str,
+        arguments: dict[str, Any],
+        context: ToolExecutionContext,
+        *,
+        action_guard: ActionGuardProtocol | None = None,
+    ) -> tuple[ToolExecutionResult, ToolCallRecord]:
+        """Enforce SA-71 ActionGuard authorization + PII-masked audit around `dispatch()`."""
+        guard: ActionGuardProtocol = action_guard or get_default_action_guard()
+        entry = self._tools.get(tool_name)
+        safe_args = dict(arguments or {})
+
+        if entry is None:
+            # Still check HITL / auth blocks on unregistered tool attempts (e.g. admit_candidate)
+            synthetic_spec = AgentToolSpec(
+                name=tool_name[:100] if len(tool_name) >= 2 else "unknown_tool",
+                description="Unregistered tool invocation attempt checked by SA-71 security guard.",
+                allowed_sub_agents=(sub_agent,),
+                permission_level=(
+                    "AUTH_STATE_CHANGE"
+                    if _is_state_changing_tool_name(tool_name)
+                    else "PUBLIC_READ"
+                ),
+            )
+            decision = await guard.authorize(synthetic_spec, safe_args, context)
+            if not decision.allowed:
+                block_status = _decision_to_block_status(decision)
+                rec = ToolCallRecord(
+                    tool_name=synthetic_spec.name,
+                    sub_agent=sub_agent,
+                    permission_level=synthetic_spec.permission_level,
+                    arguments=mask_pii_for_audit(safe_args),
+                    status=block_status,  # type: ignore[arg-type]
+                    error=decision.reason,
+                )
+                if decision.audit_required:
+                    await guard.record_audit(synthetic_spec, rec, context)
+                return (
+                    ToolExecutionResult(
+                        tool_name=synthetic_spec.name,
+                        ok=False,
+                        blocked_reason=decision.reason,
+                        error=decision.reason,
+                        action_prompt=decision.action_prompt,
+                    ),
+                    rec,
+                )
+
+            err_msg = f"Tool '{tool_name}' is not registered in AgentToolDispatcher."
+            rec = ToolCallRecord(
+                tool_name=synthetic_spec.name,
+                sub_agent=sub_agent,
+                permission_level="PUBLIC_READ",
+                arguments=mask_pii_for_audit(safe_args),
+                status="BLOCKED_RBAC",
+                error=err_msg,
+            )
+            await guard.record_audit(synthetic_spec, rec, context)
+            return ToolExecutionResult(tool_name=tool_name, ok=False, error=err_msg), rec
+
+        spec = entry.spec
+        if sub_agent not in spec.allowed_sub_agents:
+            err_msg = f"Tool '{tool_name}' is not permitted for sub-agent '{sub_agent}'."
+            rec = ToolCallRecord(
+                tool_name=spec.name,
+                sub_agent=sub_agent,
+                permission_level=spec.permission_level,
+                arguments=mask_pii_for_audit(safe_args),
+                status="BLOCKED_RBAC",
+                error=err_msg,
+                source_attribution=spec.source_attribution,
+            )
+            await guard.record_audit(spec, rec, context)
+            return (
+                ToolExecutionResult(
+                    tool_name=spec.name,
+                    ok=False,
+                    blocked_reason=err_msg,
+                    error=err_msg,
+                    source_attribution=spec.source_attribution,
+                ),
+                rec,
+            )
+
+        t0 = time.perf_counter_ns()
+        decision = await guard.authorize(spec, safe_args, context)
+        if not decision.allowed:
+            block_status = _decision_to_block_status(decision)
+            rec = ToolCallRecord(
+                tool_name=spec.name,
+                sub_agent=sub_agent,
+                permission_level=spec.permission_level,
+                arguments=mask_pii_for_audit(safe_args),
+                status=block_status,  # type: ignore[arg-type]
+                error=decision.reason,
+                source_attribution=spec.source_attribution,
+            )
+            if decision.audit_required:
+                await guard.record_audit(spec, rec, context)
+            return (
+                ToolExecutionResult(
+                    tool_name=spec.name,
+                    ok=False,
+                    blocked_reason=decision.reason,
+                    error=decision.reason,
+                    action_prompt=decision.action_prompt,
+                    source_attribution=spec.source_attribution,
+                ),
+                rec,
+            )
+
+        exec_result = await self.dispatch(sub_agent, spec.name, safe_args, context)
+        elapsed = max(0, int((time.perf_counter_ns() - t0) / 1_000_000))
+        rec = ToolCallRecord(
+            tool_name=spec.name,
+            sub_agent=sub_agent,
+            permission_level=spec.permission_level,
+            arguments=mask_pii_for_audit(safe_args),
+            status="EXECUTED" if exec_result.ok else "ERROR",
+            result_summary=(
+                mask_pii_in_text(str(exec_result.data))[:240]
+                if exec_result.data is not None
+                else None
+            ),
+            source_attribution=exec_result.source_attribution or spec.source_attribution,
+            latency_ms=elapsed,
+            error=mask_pii_in_text(exec_result.error) if exec_result.error else None,
+        )
+        if decision.audit_required or not exec_result.ok:
+            await guard.record_audit(spec, rec, context)
+        return exec_result, rec
+
     # ── Dynamic Tool Selection (OpenAI-Compatible LLM + Deterministic Fallback) ──
 
     def select_tools_deterministic(
@@ -2416,6 +2824,22 @@ class AgentToolDispatcher:
                     )
                 )
             elif (
+                _CATALOG_LIST_CUES_RE.search(message)
+                and has_live_db
+                and "list_school_programs_tool" in allowed_set
+            ):
+                list_args: dict[str, Any] = {"school_code": school_code, "limit": 15}
+                req_degree = _extract_requested_degree_level(message)
+                if req_degree is not None:
+                    list_args["degree_level"] = req_degree
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="list_school_programs_tool",
+                        arguments=list_args,
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
                 len(program_codes) == 1
                 and has_live_db
                 and "get_program_details_tool" in allowed_set
@@ -2424,18 +2848,6 @@ class AgentToolDispatcher:
                     SelectedToolCall(
                         tool_name="get_program_details_tool",
                         arguments={"program_identifier": program_codes[0]},
-                        selection_source="deterministic_router",
-                    )
-                )
-            elif (
-                _CATALOG_LIST_CUES_RE.search(message)
-                and has_live_db
-                and "list_school_programs_tool" in allowed_set
-            ):
-                selected.append(
-                    SelectedToolCall(
-                        tool_name="list_school_programs_tool",
-                        arguments={"school_code": school_code, "limit": 15},
                         selection_source="deterministic_router",
                     )
                 )
@@ -2529,6 +2941,22 @@ class AgentToolDispatcher:
                     )
                 )
             elif (
+                _CATALOG_LIST_CUES_RE.search(message)
+                and has_live_db
+                and "list_school_programs_tool" in allowed_set
+            ):
+                list_args: dict[str, Any] = {"school_code": school_code, "limit": 15}
+                req_degree = _extract_requested_degree_level(message)
+                if req_degree is not None:
+                    list_args["degree_level"] = req_degree
+                selected.append(
+                    SelectedToolCall(
+                        tool_name="list_school_programs_tool",
+                        arguments=list_args,
+                        selection_source="deterministic_router",
+                    )
+                )
+            elif (
                 len(program_codes) == 1
                 and has_live_db
                 and "get_program_details_tool" in allowed_set
@@ -2537,18 +2965,6 @@ class AgentToolDispatcher:
                     SelectedToolCall(
                         tool_name="get_program_details_tool",
                         arguments={"program_identifier": program_codes[0]},
-                        selection_source="deterministic_router",
-                    )
-                )
-            elif (
-                _CATALOG_LIST_CUES_RE.search(message)
-                and has_live_db
-                and "list_school_programs_tool" in allowed_set
-            ):
-                selected.append(
-                    SelectedToolCall(
-                        tool_name="list_school_programs_tool",
-                        arguments={"school_code": school_code, "limit": 15},
                         selection_source="deterministic_router",
                     )
                 )
@@ -2881,10 +3297,532 @@ class AgentToolDispatcher:
 
 
 # ---------------------------------------------------------------------------
-# Process-Wide Singleton Accessor
+# SA-71: Action Security Wrapper, RBAC / Anti-IDOR, HITL Lock & PII-Masked Audit
+# ---------------------------------------------------------------------------
+
+ANONYMOUS_ALLOWED_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "rag_hybrid_search_tool",
+        "list_school_programs_tool",
+        "get_program_details_tool",
+        "compare_programs_tool",
+        "get_program_prerequisites_and_fees_tool",
+        "evaluate_eligibility_tool",
+        "compute_compatibility_score_tool",
+    }
+)
+
+STUDENT_ONLY_STATE_CHANGE_TOOLS: frozenset[str] = frozenset(
+    {
+        "submit_preinscription_tool",
+        "start_qcm_session_tool",
+    }
+)
+
+_FORBIDDEN_ADMISSION_TOOL_KEYWORDS: tuple[str, ...] = (
+    "admit",
+    "waitlist",
+    "reject",
+    "decision",
+    "approve_admission",
+    "sign_decision",
+    "emit_decision",
+)
+
+_STATE_CHANGING_TOOL_HINTS: tuple[str, ...] = (
+    "save_",
+    "upload_",
+    "submit_",
+    "book_",
+    "reserve_",
+    "cancel_",
+    "reschedule_",
+    "create_",
+    "update_",
+    "delete_",
+    "start_qcm",
+    "prefill_",
+    "document_save",
+    "slot_book",
+)
+
+_CANDIDATE_OWNERSHIP_ARG_KEYS: frozenset[str] = frozenset(
+    {
+        "candidate_id",
+        "target_candidate_id",
+        "owner_candidate_id",
+        "student_candidate_id",
+    }
+)
+
+_SCHOOL_SCOPE_ARG_KEYS: frozenset[str] = frozenset(
+    {
+        "school_code",
+        "school_target",
+        "target_school",
+    }
+)
+
+# Exact intersection allowed by BOTH PostgreSQL CHECK constraints on core.audit_log
+# (`audit_actor_type_valid` and `ck_audit_log_audit_actor_type_valid`).
+_AUDIT_VALID_ACTOR_TYPES: frozenset[str] = frozenset(
+    {
+        "STUDENT",
+        "RH",
+        "RESPONSABLE",
+        "DIRECTION",
+        "ADMIN",
+        "VISION",
+        "JARVIS",
+        "SYSTEM",
+    }
+)
+
+_SENSITIVE_PII_KEYS: frozenset[str] = frozenset(
+    {
+        "email",
+        "e_mail",
+        "mail",
+        "phone",
+        "telephone",
+        "tel",
+        "mobile",
+        "gsm",
+        "cin",
+        "national_id",
+        "passport",
+        "passport_number",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "access_token",
+        "refresh_token",
+        "authorization",
+        "cookie",
+        "full_name",
+        "fullname",
+        "first_name",
+        "last_name",
+        "nom",
+        "prenom",
+        "prénom",
+        "address",
+        "adresse",
+        "birth_date",
+        "date_naissance",
+        "dob",
+        "guardian_phone",
+        "parent_phone",
+        "parent_email",
+    }
+)
+
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_BEARER_OR_JWT_RE = re.compile(
+    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})",
+    re.IGNORECASE,
+)
+_INTL_PHONE_RE = re.compile(
+    r"(?<!\w)(?:\+216|00216)[\s.-]*\d{2}[\s.-]*\d{3}[\s.-]*\d{3}(?!\d)|"
+    r"(?<!\w)\+\d{1,3}[\s.-]?\d{2,4}[\s.-]?\d{3,4}[\s.-]?\d{2,4}(?!\d)"
+)
+_TN_LOCAL_PHONE_RE = re.compile(
+    r"(?<![0-9a-fA-F-])(?:[234579]\d[\s.-]\d{3}[\s.-]\d{3}|[234579]\d{7})(?![0-9a-fA-F-])"
+)
+_LABELED_CIN_RE = re.compile(
+    r"\b(?:cin|c\.i\.n\.?|carte\s+d['’]identit[ée])\s*[:=#-]?\s*\d{8}\b",
+    re.IGNORECASE,
+)
+_STANDALONE_8_DIGIT_RE = re.compile(r"(?<![0-9a-fA-F-])\d{8}(?![0-9a-fA-F-])")
+
+
+def _is_state_changing_tool_name(tool_name: str) -> bool:
+    lower = (tool_name or "").lower()
+    return any(hint in lower for hint in _STATE_CHANGING_TOOL_HINTS)
+
+
+def _decision_to_block_status(decision: ActionGuardDecision) -> str:
+    if decision.action_prompt == "AUTH_REQUIRED" or decision.code == "login_required":
+        return "BLOCKED_AUTH"
+    if (
+        decision.code == "hitl_admission_forbidden"
+        or (decision.reason and "HITL" in decision.reason)
+    ):
+        return "BLOCKED_HITL"
+    return "BLOCKED_RBAC"
+
+
+def mask_pii_in_text(text_val: str) -> str:
+    """Redact emails, Bearer/JWT tokens, phone numbers, and Tunisian CINs from free text."""
+    if not text_val:
+        return text_val
+    masked = _BEARER_OR_JWT_RE.sub("[REDACTED_TOKEN]", text_val)
+    masked = _EMAIL_RE.sub("[REDACTED_EMAIL]", masked)
+    masked = _LABELED_CIN_RE.sub("[REDACTED_CIN]", masked)
+    masked = _INTL_PHONE_RE.sub("[REDACTED_PHONE]", masked)
+    masked = _TN_LOCAL_PHONE_RE.sub("[REDACTED_PHONE]", masked)
+    masked = _STANDALONE_8_DIGIT_RE.sub("[REDACTED_ID]", masked)
+    return masked
+
+
+def mask_pii_for_audit(value: Any, *, _depth: int = 0) -> Any:
+    """Recursively scrub sensitive PII keys and inline PII patterns for `core.audit_log`."""
+    if _depth >= 6:
+        return "[TRUNCATED]"
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return mask_pii_in_text(value)[:500]
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        sanitized: dict[str, Any] = {}
+        for k, v in value.items():
+            key_str = str(k)
+            if key_str.lower().strip() in _SENSITIVE_PII_KEYS:
+                sanitized[key_str] = "[REDACTED]"
+            else:
+                sanitized[key_str] = mask_pii_for_audit(v, _depth=_depth + 1)
+        return sanitized
+    if isinstance(value, (list, tuple, set)):
+        return [mask_pii_for_audit(item, _depth=_depth + 1) for item in list(value)[:25]]
+    return mask_pii_in_text(str(value))[:500]
+
+
+def _find_forbidden_hitl_status(
+    value: Any,
+    *,
+    path: str = "",
+    _depth: int = 0,
+) -> tuple[str, str] | None:
+    """Recursively scan tool arguments for forbidden admission statuses."""
+    if _depth >= 6 or value is None:
+        return None
+    if isinstance(value, str):
+        upper = value.strip().upper()
+        if upper in FORBIDDEN_AGENT_STATUSES:
+            return (path or "value", upper)
+        return None
+    if isinstance(value, dict):
+        for k, v in value.items():
+            sub_path = f"{path}.{k}" if path else str(k)
+            hit = _find_forbidden_hitl_status(v, path=sub_path, _depth=_depth + 1)
+            if hit is not None:
+                return hit
+        return None
+    if isinstance(value, (list, tuple)):
+        for idx, item in enumerate(value):
+            sub_path = f"{path}[{idx}]"
+            hit = _find_forbidden_hitl_status(item, path=sub_path, _depth=_depth + 1)
+            if hit is not None:
+                return hit
+    return None
+
+
+def _extract_candidate_id_args(value: Any, *, _depth: int = 0) -> list[str]:
+    """Collect all candidate ID values referenced anywhere in tool arguments (anti-IDOR)."""
+    if _depth >= 6 or value is None:
+        return []
+    found: list[str] = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if str(k).lower().strip() in _CANDIDATE_OWNERSHIP_ARG_KEYS and v is not None:
+                found.append(str(v).strip())
+            else:
+                found.extend(_extract_candidate_id_args(v, _depth=_depth + 1))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found.extend(_extract_candidate_id_args(item, _depth=_depth + 1))
+    return found
+
+
+def _extract_school_scope_args(value: Any, *, _depth: int = 0) -> list[str]:
+    """Collect school_code values referenced in tool arguments for responsable scope checks."""
+    if _depth >= 6 or value is None:
+        return []
+    found: list[str] = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if (
+                str(k).lower().strip() in _SCHOOL_SCOPE_ARG_KEYS
+                and isinstance(v, str)
+                and v.strip()
+            ):
+                found.append(v.strip().lower())
+            else:
+                found.extend(_extract_school_scope_args(v, _depth=_depth + 1))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found.extend(_extract_school_scope_args(item, _depth=_depth + 1))
+    return found
+
+
+def _is_visitor_role(role: str | None) -> bool:
+    cleaned = (role or "").strip().lower()
+    return not cleaned or cleaned in VISITOR_ROLE_ALIASES
+
+
+def _map_actor_role_to_audit_type(actor_role: str, *, is_authenticated: bool) -> str:
+    """Map actor role into the exact PostgreSQL `core.audit_log.actor_type` allowed set."""
+    if not is_authenticated or _is_visitor_role(actor_role):
+        return "VISION"
+    cleaned = (actor_role or "").strip().lower()
+    if is_candidate_role(cleaned):
+        return "STUDENT"
+    upper = cleaned.upper()
+    if upper in _AUDIT_VALID_ACTOR_TYPES:
+        return upper
+    return "VISION"
+
+
+class AgentActionSecurityGuard:
+    """Production SA-71 `ActionGuardProtocol` enforcing Give-or-Keep, RBAC, HITL & `core.audit_log`.
+
+    Enforces four hard invariants around every VISION agent tool execution:
+    1. **Give-or-Keep auth gate:** Anonymous visitors may only invoke `PUBLIC_READ` tools;
+       protected reads and all state-changing tools (document save, pre-inscription, QCM,
+       slot booking) are rejected with `action_prompt="AUTH_REQUIRED"` and `code="login_required"`.
+    2. **Strict RBAC & anti-IDOR ownership:** Authenticated candidates must have a bound
+       `candidate_id` matching every candidate reference in tool arguments; `responsable`
+       actors are isolated to `context.school_scope` and cannot invoke student-only submit tools.
+    3. **Hard HITL admission decision lock:** No tool name or nested argument may emit or set
+       `ADMITTED`, `WAITLIST`, or `REJECTED` (exclusive to the human NAU Responsable).
+    4. **PII-masked `core.audit_log` persistence:** Every state-changing tool call and every
+       blocked security violation records an immutable `AuditLog` entry without raw PII.
+    """
+
+    def __init__(self, *, auto_commit: bool = True) -> None:
+        self.auto_commit = auto_commit
+
+    async def authorize(
+        self,
+        tool: AgentToolSpec,
+        arguments: dict[str, Any],
+        context: ToolExecutionContext,
+    ) -> ActionGuardDecision:
+        args = arguments or {}
+
+        # 1. Hard HITL lock (tool name + recursive argument scan)
+        lower_name = tool.name.lower()
+        if any(kw in lower_name for kw in _FORBIDDEN_ADMISSION_TOOL_KEYWORDS):
+            return ActionGuardDecision(
+                allowed=False,
+                code="hitl_admission_forbidden",
+                reason=(
+                    "HITL governance block: no agent tool may admit, waitlist, reject, "
+                    "or sign an admission decision."
+                ),
+                audit_required=True,
+            )
+
+        forbidden_hit = _find_forbidden_hitl_status(args)
+        if forbidden_hit is not None:
+            field_path, status_val = forbidden_hit
+            return ActionGuardDecision(
+                allowed=False,
+                code="hitl_admission_forbidden",
+                reason=(
+                    f"HITL governance block: forbidden admission status '{status_val}' "
+                    f"(field '{field_path}') cannot be set by an agent."
+                ),
+                audit_required=True,
+            )
+
+        # 2. Give-or-Keep authentication gate (anonymous allowlist vs protected/state-changing)
+        is_protected_or_mutating = (
+            tool.permission_level in {"AUTH_READ", "AUTH_STATE_CHANGE"}
+            or _is_state_changing_tool_name(tool.name)
+        )
+        if is_protected_or_mutating and (
+            not context.is_authenticated or _is_visitor_role(context.actor_role)
+        ):
+            return ActionGuardDecision(
+                allowed=False,
+                code="login_required",
+                reason=(
+                    "Give-or-Keep auth gate (login_required): authentication is required "
+                    f"before invoking protected tool '{tool.name}'."
+                ),
+                action_prompt="AUTH_REQUIRED",
+                audit_required=(
+                    tool.permission_level == "AUTH_STATE_CHANGE"
+                    or _is_state_changing_tool_name(tool.name)
+                ),
+            )
+
+        # 3. Strict RBAC & ownership checks (anti-IDOR for candidates, school_scope for staff)
+        if is_candidate_role(context.actor_role):
+            if tool.permission_level != "PUBLIC_READ" and not context.candidate_id:
+                return ActionGuardDecision(
+                    allowed=False,
+                    code="anti_idor_violation",
+                    reason=(
+                        "Anti-IDOR violation: authenticated candidate context is missing a "
+                        "bound candidate_id for a non-public tool."
+                    ),
+                    audit_required=True,
+                )
+            for req_cand_id in _extract_candidate_id_args(args):
+                if not context.candidate_id or req_cand_id != str(context.candidate_id):
+                    return ActionGuardDecision(
+                        allowed=False,
+                        code="anti_idor_violation",
+                        reason=(
+                            "Anti-IDOR violation: candidates may only access or mutate "
+                            "their own candidate dossier."
+                        ),
+                        audit_required=True,
+                    )
+        elif context.actor_role == "responsable":
+            if tool.name in STUDENT_ONLY_STATE_CHANGE_TOOLS:
+                return ActionGuardDecision(
+                    allowed=False,
+                    code="rbac_role_forbidden",
+                    reason=(
+                        f"RBAC violation: role 'responsable' cannot execute student-only "
+                        f"state-changing tool '{tool.name}'."
+                    ),
+                    audit_required=True,
+                )
+            if context.school_scope:
+                allowed_school = context.school_scope.strip().lower()
+                for req_school in _extract_school_scope_args(args):
+                    if req_school != allowed_school:
+                        return ActionGuardDecision(
+                            allowed=False,
+                            code="rbac_school_scope_violation",
+                            reason=(
+                                f"RBAC school-scope violation: responsable scoped to "
+                                f"'{allowed_school}' cannot target '{req_school}'."
+                            ),
+                            audit_required=True,
+                        )
+        elif context.actor_role in {"rh", "direction"}:
+            if tool.name in STUDENT_ONLY_STATE_CHANGE_TOOLS:
+                return ActionGuardDecision(
+                    allowed=False,
+                    code="rbac_role_forbidden",
+                    reason=(
+                        f"RBAC violation: role '{context.actor_role}' cannot execute "
+                        f"student-only state-changing tool '{tool.name}'."
+                    ),
+                    audit_required=True,
+                )
+
+        # 4. Authorized: require core.audit_log persistence for all state-changing tools
+        return ActionGuardDecision(
+            allowed=True,
+            code="allowed",
+            audit_required=(
+                tool.permission_level == "AUTH_STATE_CHANGE"
+                or _is_state_changing_tool_name(tool.name)
+            ),
+        )
+
+    async def record_audit(
+        self,
+        tool: AgentToolSpec,
+        record: ToolCallRecord,
+        context: ToolExecutionContext,
+    ) -> None:
+        """Persist a PII-masked immutable audit entry to `core.audit_log` (who / what / why)."""
+        actor_type = _map_actor_role_to_audit_type(
+            context.actor_role,
+            is_authenticated=context.is_authenticated,
+        )
+        raw_actor_id = (
+            context.account_id
+            or context.candidate_id
+            or f"session:{context.session_id or 'anonymous'}"
+        )
+        safe_actor_id = mask_pii_in_text(str(raw_actor_id))[:64]
+
+        entity_type = "agent_tool"
+        entity_uuid: uuid.UUID | None = None
+        if context.candidate_id:
+            try:
+                entity_uuid = uuid.UUID(str(context.candidate_id))
+                entity_type = "candidate"
+            except ValueError:
+                entity_uuid = None
+
+        action_name = f"agent_tool:{record.status.lower()}:{tool.name}"[:96]
+        raw_reason = (
+            record.error
+            if record.error
+            else (
+                f"VISION {record.sub_agent} {record.status.lower()} "
+                f"'{tool.name}' ({tool.permission_level})"
+            )
+        )
+        safe_reason = mask_pii_in_text(str(raw_reason))[:500]
+
+        safe_metadata: dict[str, Any] = {
+            "tool_name": tool.name,
+            "sub_agent": record.sub_agent,
+            "permission_level": tool.permission_level,
+            "status": record.status,
+            "actor_role": context.actor_role,
+            "is_authenticated": context.is_authenticated,
+            "campus_scope": context.campus_scope,
+            "school_scope": context.school_scope,
+            "candidate_status": context.candidate_status,
+            "latency_ms": record.latency_ms,
+            "source_attribution": record.source_attribution or tool.source_attribution,
+            "arguments": mask_pii_for_audit(record.arguments),
+            "result_summary": (
+                mask_pii_in_text(record.result_summary)[:240]
+                if record.result_summary
+                else None
+            ),
+            "pii_masked": True,
+        }
+
+        logger.info(
+            "VISION SA-71 audit: action=%s actor_type=%s actor_id=%s status=%s sub_agent=%s",
+            action_name,
+            actor_type,
+            safe_actor_id,
+            record.status,
+            record.sub_agent,
+        )
+
+        if context.db is None or not isinstance(context.db, AsyncSession):
+            return
+
+        entry = AuditLog(
+            id=uuid.uuid4(),
+            actor_type=actor_type,
+            actor_id=safe_actor_id,
+            action=action_name,
+            entity_type=entity_type,
+            entity_id=entity_uuid,
+            reason=safe_reason,
+            event_metadata=safe_metadata,
+            created_at=datetime.now(UTC),
+        )
+        try:
+            context.db.add(entry)
+            await context.db.flush()
+            if self.auto_commit:
+                await context.db.commit()
+        except Exception as exc:
+            logger.warning("SA-71 core.audit_log persistence failed for %s: %s", tool.name, exc)
+            try:
+                await context.db.rollback()
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# Process-Wide Singleton Accessors
 # ---------------------------------------------------------------------------
 
 _default_tool_dispatcher: AgentToolDispatcher | None = None
+_default_action_guard: AgentActionSecurityGuard | None = None
 
 
 def get_default_tool_dispatcher() -> AgentToolDispatcher:
@@ -2899,3 +3837,17 @@ def reset_default_tool_dispatcher() -> None:
     """Reset the singleton `AgentToolDispatcher` (test helper)."""
     global _default_tool_dispatcher
     _default_tool_dispatcher = None
+
+
+def get_default_action_guard() -> AgentActionSecurityGuard:
+    """Return the singleton SA-71 `AgentActionSecurityGuard`."""
+    global _default_action_guard
+    if _default_action_guard is None:
+        _default_action_guard = AgentActionSecurityGuard()
+    return _default_action_guard
+
+
+def reset_default_action_guard() -> None:
+    """Reset the singleton `AgentActionSecurityGuard` (test helper)."""
+    global _default_action_guard
+    _default_action_guard = None

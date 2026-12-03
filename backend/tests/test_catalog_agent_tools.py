@@ -893,3 +893,168 @@ async def test_live_postgres_all_four_catalog_tools_and_vision_injection():
             )
     finally:
         await engine.dispose()
+
+
+def test_plural_licences_and_student_diploma_route_to_catalog_list_not_single_detail():
+    """Plural 'licences' and 'J'ai une licence' queries must route to list_school_programs_tool."""
+    dispatcher = AgentToolDispatcher()
+
+    # 1. Plural licences listing at ISB -> list_school_programs_tool(isb, licence)
+    ctx_isb = ToolExecutionContext(
+        session_id="sess-isb-lic",
+        campus_scope="ISB",
+        db=_FakeAsyncSession(),
+    )
+    sel_isb = dispatcher.select_tools_deterministic(
+        sub_agent="1.2_Librarian",
+        message="Quelles sont les licences disponibles à l'ISB ?",
+        intent="INQUIRE_PROGRAMS",
+        campus_scope="ISB",
+        context=ctx_isb,
+    )
+    isb_map = {item.tool_name: item.arguments for item in sel_isb}
+    assert "list_school_programs_tool" in isb_map
+    assert "get_program_details_tool" not in isb_map
+    assert isb_map["list_school_programs_tool"]["school_code"] == "isb"
+    assert isb_map["list_school_programs_tool"].get("degree_level") == "licence"
+
+    # 2. Student diploma declaration -> list_school_programs_tool(iit, cycle_ingenieur)
+    ctx_iit = ToolExecutionContext(
+        session_id="sess-iit-dipl",
+        campus_scope="IIT",
+        db=_FakeAsyncSession(),
+    )
+    sel_iit = dispatcher.select_tools_deterministic(
+        sub_agent="1.2_Librarian",
+        message="J'ai une licence, quelles sont les formations d'ingénieur à l'IIT ?",
+        intent="INQUIRE_PROGRAMS",
+        campus_scope="IIT",
+        context=ctx_iit,
+    )
+    iit_map = {item.tool_name: item.arguments for item in sel_iit}
+    assert "list_school_programs_tool" in iit_map
+    assert "get_program_details_tool" not in iit_map
+    assert iit_map["list_school_programs_tool"]["school_code"] == "iit"
+    assert iit_map["list_school_programs_tool"].get("degree_level") == "cycle_ingenieur"
+
+
+@pytest.mark.asyncio
+async def test_db_rollback_called_on_caught_exceptions_in_resolver_and_campaigns():
+    """Caught DB errors in resolver and list_campaigns must roll back AsyncSession."""
+    fake_db = _FakeAsyncSession()
+    fake_db.rollback = AsyncMock()
+
+    with patch.object(
+        agent_tools_service.catalog_service,
+        "list_programs",
+        new=AsyncMock(side_effect=RuntimeError("simulated SQL failure")),
+    ):
+        resolved = await agent_tools_service._resolve_program_identifier(
+            fake_db,
+            "Programme Inconnu",
+            school_code="iit",
+        )
+    assert resolved == "PROGRAMME INCONNU"
+    assert fake_db.rollback.await_count == 1
+
+    fake_db2 = _FakeAsyncSession()
+    fake_db2.rollback = AsyncMock()
+    glid = _fake_program(code="IIT-ING-GLID", school_code="iit")
+
+    with (
+        patch.object(
+            agent_tools_service.catalog_service,
+            "get_program_by_id_or_code",
+            new=AsyncMock(return_value=glid),
+        ),
+        patch.object(
+            agent_tools_service.catalog_service,
+            "get_program_prerequisites",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            agent_tools_service.catalog_service,
+            "get_program_fees",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            agent_tools_service.catalog_service,
+            "list_campaigns",
+            new=AsyncMock(side_effect=RuntimeError("simulated campaigns failure")),
+        ),
+    ):
+        dispatcher = AgentToolDispatcher()
+        ctx = ToolExecutionContext(session_id="sess-rb", campus_scope="IIT", db=fake_db2)
+        res = await dispatcher.dispatch(
+            "1.2_Librarian",
+            "get_program_prerequisites_and_fees_tool",
+            {"program_identifier": "IIT-ING-GLID"},
+            ctx,
+        )
+    assert res.ok is True
+    assert res.data["found"] is True
+    assert fake_db2.rollback.await_count == 1
+
+
+def test_format_catalog_structured_snippet_preserves_decimal_fee_amounts():
+    """Minor polish #1: decimal tuition amounts must not be rounded (SA-97 parity)."""
+    prog_summary = agent_tools_service.ProgramSummaryToolItem(
+        code="IIT-ING-GLID",
+        school_code="iit",
+        title="Génie Logiciel et Informatique Décisionnelle",
+        degree_level="cycle_ingenieur",
+        degree_title="Diplôme National d'Ingénieur",
+        duration_years=3,
+        study_modes=["presentiel"],
+        source_document="iit_glid.md",
+    )
+    fees = [
+        agent_tools_service.FeeToolItem(
+            academic_year="2026-2027",
+            tuition_amount=4500.50,
+            currency="TND",
+            payment_schedule="3 tranches",
+            is_current_valid=True,
+            source_document="iit_glid.md",
+        ),
+        agent_tools_service.FeeToolItem(
+            academic_year="2025-2026",
+            tuition_amount=4200.00,
+            currency="TND",
+            payment_schedule="",
+            is_current_valid=False,
+            source_document="iit_glid.md",
+        ),
+    ]
+    snippet = agent_tools_service._format_catalog_structured_snippet(prog_summary, fees=fees)
+    assert "4500.5 TND" in snippet
+    assert "4501" not in snippet
+    assert "4200 TND" in snippet
+
+
+def test_catalog_chunks_ground_query_rejects_unindexed_concept_paired_with_program():
+    """Minor polish #2: unindexed concepts ('double diplôme MIT pour GLID') stay NO_MATCH."""
+    glid_chunks = [
+        {
+            "chunk_id": "catalog-prereq-IIT-ING-GLID",
+            "snippet": (
+                "Génie Logiciel et Informatique Décisionnelle [IIT-ING-GLID] "
+                "(IIT, Diplôme National d'Ingénieur, 3 ans). "
+                "Source officielle: Catalogue PostgreSQL NAU — IIT."
+            ),
+        }
+    ]
+    assert (
+        agent_tools_service.catalog_chunks_ground_query(
+            "Est-ce que GLID propose un double diplôme avec le MIT ?",
+            glid_chunks,
+        )
+        is False
+    )
+    assert (
+        agent_tools_service.catalog_chunks_ground_query(
+            "Quels sont les prérequis et tarifs de GLID à l'IIT ?",
+            glid_chunks,
+        )
+        is True
+    )

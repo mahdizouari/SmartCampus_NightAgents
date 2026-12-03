@@ -678,10 +678,11 @@ async def answer_rag_question(
         if disclaimer not in answer:
             answer = f"{answer.rstrip()}\n\n{disclaimer}"
 
-    # 7. Output guardrail (HITL no-promise lock + fee verification)
+    # 7. Output guardrail (SA-46 HITL no-promise lock + SA-97 RAG grounding verification)
     out_guard = check_output_guardrail(
         answer,
         context_chunks=selected_chunks,
+        has_rag_grounding=True,
         lang_code=lang_code,
         dialect=dialect,
     )
