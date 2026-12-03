@@ -1,5 +1,5 @@
 """
-Guardrail Node Service (SA-46 / Bonus-5).
+Guardrail Node Service (SA-46 / Bonus-5 & SA-97 / Bonus-S2-6).
 
 Implements input and output guardrails for SmartCampus AI (VISION supervisor):
 1. Input Guardrail:
@@ -9,16 +9,20 @@ Implements input and output guardrails for SmartCampus AI (VISION supervisor):
    - Returns polite, respectful safe refusal responses tailored to the user's language/dialect
      (French, Tunisian Derja, Arabizi, Modern Standard Arabic).
 
-2. Output Guardrail:
+2. Output Guardrail (SA-46 + SA-97 RAG Grounding Verification):
    - Enforces Human-in-the-Loop (HITL) admission governance: intercepts and neutralizes any
      hallucinated admission promises, official acceptance claims, or guaranteed outcomes.
-   - Shields against unverified tuition fee claims or deadlines when ungrounded in RAG context.
+   - Verifies numeric tuition fees (DT/TND/EUR/USD) and explicit numeric admission thresholds
+     against retrieved RAG `context_chunks` (anti-hallucination grounding check).
+   - Strips/flags fabricated or out-of-range `[Source N]` markers and named document citations
+     not matching the retrieved RAG `context_chunks`.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -40,6 +44,7 @@ class GuardrailType(StrEnum):
     OFF_TOPIC = "INPUT_OFF_TOPIC"
     ADMISSION_PROMISE = "OUTPUT_ADMISSION_PROMISE"
     UNGROUNDED_FEES = "OUTPUT_UNGROUNDED_FEES"
+    FABRICATED_CITATION = "OUTPUT_FABRICATED_CITATION"
 
 
 @dataclass
@@ -232,9 +237,131 @@ FORBIDDEN_ADMISSION_PROMISES: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+# Numeric token: supports thousand-grouped numbers (`4 500`, `4,500`, `4.500`, `12 500,50`)
+# and standard integers/decimals (`4500`, `4500,50`, `4500.00`).
+_FEE_NUMBER_ATOM = (
+    r"(?:\d{1,3}(?:[\s\u00a0\u202f.,]\d{3})+(?:[.,]\d{1,2})?|\d{2,7}(?:[.,]\d{1,3})?)"
+)
+
+# Amount followed by currency (DT, TND, dinars, د.ت, دينار, EUR, €, euros, USD, $, dollars)
 UNGROUNDED_FEES_PATTERN = re.compile(
-    r"\b(\d{3,6})\s*(?:dt|dinars?|dinars?\s+tunisiens?|euros?|€|\$|usd|دينار)\b",
+    rf"(?<!\d)({_FEE_NUMBER_ATOM})\s*"
+    r"(?:(?:dt|tnd|eur|usd|euros?|dinars?\s+tunisiens?|dinars?|dollars?)(?![A-Za-zÀ-ÿ])"
+    r"|€|\$|د\.?\s*ت|دينار(?:ات)?(?:\s+تونسي(?:ة)?)?)",
     re.IGNORECASE,
+)
+
+# Currency symbol/code preceding amount (e.g. `€ 2500`, `$1500`, `EUR 3 500`, `TND 4500`)
+PREFIX_CURRENCY_FEE_PATTERN = re.compile(
+    rf"(?:(?<![A-Za-zÀ-ÿ])(?:eur|usd|tnd|dt)\s+|(?:€|\$)\s*)({_FEE_NUMBER_ATOM})(?!\d)",
+    re.IGNORECASE,
+)
+
+# Explicit numeric admission thresholds (avoids false positives on `Bac+3`, `3 ans`,
+# `2026-2027`, `[Source 1]`, `100%`, or student's own declared average).
+ADMISSION_THRESHOLD_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:moyenne\s+minimale|note\s+minimale|seuil(?:\s+d['’](?:admission|acc[èe]s|"
+        r"[ée]ligibilit[ée]|s[ée]lection))?)"
+        r"\s*(?:(?:requise|exig[ée]e|minimale)\s+)?"
+        r"(?:est\s+(?:de\s+|fix[ée]e?\s+[àa]\s+)?|fix[ée]e?\s+[àa]\s+|"
+        r"de\s+|[àa]\s+|:\s*|>=?\s*|≥\s*)?"
+        r"(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*/\s*20)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:note|moyenne)\s*(?:>=|≥|sup[ée]rieure\s+ou\s+[ée]gale\s+[àa]|"
+        r"au\s+moins(?:\s+[ée]gale\s+[àa])?|d['’]au\s+moins|"
+        r"(?:requise|exig[ée]e)\s+(?:de|est\s+de))\s*"
+        r"(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*/\s*20)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:معدل\s+(?:أدنى|أدني|القبول|مطلوب)|الحد\s+الأدنى\s+للمعدل|"
+        r"عتبة\s+(?:القبول|التسجيل)|معدل)"
+        r"\s*(?:هو\s+|لا\s+يقل\s+عن\s+|>=?\s*|≥\s*|:\s*)?"
+        r"(\d{1,2}(?:[.,]\d{1,2})?)\s*/\s*20",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:معدل\s+(?:أدنى|أدني|القبول|مطلوب)|الحد\s+الأدنى\s+للمعدل|"
+        r"عتبة\s+(?:القبول|التسجيل))"
+        r"\s*(?:هو\s+|لا\s+يقل\s+عن\s+|>=?\s*|≥\s*|:\s*)?"
+        r"(\d{1,2}(?:[.,]\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:mo3adel\s+(?:adna|matloub)|seuil\s+mte3\s+el\s+admission)"
+        r"\s*(?:de\s+|est\s+|:\s*|>=?\s*|≥\s*)?(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*/\s*20)?",
+        re.IGNORECASE,
+    ),
+)
+
+# Citation patterns (SA-97)
+SOURCE_INDEX_REF_PATTERN = re.compile(r"\[Source\s+(-?\d+)(?:[^\]]*)\]", re.IGNORECASE)
+NAMED_FILE_CITATION_PATTERN = re.compile(
+    r"(?<![/@\w])([A-Za-zÀ-ÿ0-9][\wÀ-ÿ.-]{2,80}\.(?:pdf|docx?|md|txt|xlsx?|pptx?|csv))\b",
+    re.IGNORECASE,
+)
+EXPLICIT_QUOTED_DOC_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:selon|d['’]apr[èe]s)\s+(?:le\s+document|la\s+brochure|le\s+guide|"
+        r"le\s+r[èe]glement|le\s+catalogue|le\s+fichier)\s*"
+        r"(?:intitul[ée]e?\s*)?[\"«]([^\"»\n]{4,90})[\"»]",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<![A-Za-zÀ-ÿ])Source\s*:\s*[\"«]?((?:[^\"»\n.;]|\.(?!\s|$)){4,90})[\"»]?",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:حسب|وفقاً?\s+لـ?)\s*(?:وثيقة|دليل|ملف|كتيب)\s*[\"«]([^\"»\n]{4,90})[\"»]",
+        re.IGNORECASE,
+    ),
+)
+
+_ARABIC_DIGIT_TRANSLATION = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫٬",
+    "01234567890123456789.,",
+)
+_CORPUS_NUMBER_TOKEN_RE = re.compile(
+    r"\d{1,3}(?:[\s\u00a0\u202f.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d+)?"
+)
+_DOC_EXT_RE = re.compile(r"\.(?:pdf|docx?|md|txt|xlsx?|pptx?|csv)$", re.IGNORECASE)
+_GENERIC_INSTITUTIONAL_SOURCE_RE = re.compile(
+    r"^(?:le\s+|la\s+|les\s+|l['’])?"
+    r"(?:catalogue|site|guide|brochure|corpus|portail|secr[ée]tariat|administration|"
+    r"base\s+de\s+donn[ée]es|donn[ée]es|extraits?)"
+    r"(?:\s+(?:officiels?|officielles?|en\s+ligne|institutionnels?|acad[ée]miques?))?"
+    r"(?:\s+(?:de\s+l['’]|de\s+|du\s+|des\s+|d['’])?"
+    r"(?:groupe\s+)?(?:iit|isb|isa|nau|smartcampus)(?:\s*\([a-z0-9.-]+\.[a-z]{2,}\))?)?$",
+    re.IGNORECASE,
+)
+_CITATION_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "le",
+        "la",
+        "les",
+        "de",
+        "du",
+        "des",
+        "d",
+        "l",
+        "et",
+        "en",
+        "pour",
+        "sur",
+        "au",
+        "aux",
+        "un",
+        "une",
+        "officiel",
+        "officielle",
+        "document",
+        "fichier",
+        "page",
+        "p",
+    }
 )
 
 
@@ -345,22 +472,403 @@ def build_hitl_disclaimer(lang_code: str, dialect: DetectedDialect | str) -> str
 
 
 def build_ungrounded_fee_disclaimer(lang_code: str, dialect: DetectedDialect | str) -> str:
-    """Caveat appended when tuition fees or deadlines appear without official RAG citations."""
-    if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
+    """Caveat appended when tuition fees or thresholds are ungrounded in official RAG context."""
+    if lang_code == "ar-TN-arabizi" or dialect == "Arabizi":
         return (
-            "\n(ملاحظة هامة: يجب تأكيد كافة الرسوم الدراسية والمواعيد النهائية حصراً "
-            "من قِبل مصلحة التسجيل التابعة لمجمع NAU)."
+            "\n(Tadhkir mohem: ay frais, seuils d'admission walla dates limites lezem dima "
+            "t2akedhom directement m3a el NAU Responsable walla el secrétariat mte3 NAU)."
         )
 
-    if lang_code in {"ar-TN", "ar-TN-arabizi"} or dialect in {"Tunisian_Derja", "Arabizi"}:
+    if lang_code == "ar-TN" or dialect == "Tunisian_Derja":
         return (
-            "\n(تذكير: معاليم التسجيل والآجال الرسمية يلزم ديما تأكيدها من إدارة الـ NAU مباشرة)."
+            "\n(تذكير مهم: معاليم التسجيل والمعدلات والآجال الرسمية يلزم ديما تأكدهم مباشرة "
+            "مع مسؤول الـ NAU (NAU Responsable) ولا إدارة الـ NAU)."
+        )
+
+    if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
+        return (
+            "\n(ملاحظة هامة: يجب تأكيد كافة الرسوم الدراسية وعتبات القبول والمواعيد النهائية "
+            "حصراً لدى مسؤول NAU (NAU Responsable) أو مصلحة التسجيل التابعة لمجمع NAU)."
         )
 
     return (
-        "\n(Important : Tout montant de frais ou calendrier doit impérativement être validé "
-        "auprès du secrétariat NAU ou sur la brochure officielle en vigueur)."
+        "\n(Important : Tout montant de frais, seuil d'admission ou calendrier doit impérativement "
+        "être validé auprès du NAU Responsable, du secrétariat NAU ou sur la brochure officielle "
+        "en vigueur)."
     )
+
+
+def build_fabricated_citation_disclaimer(
+    lang_code: str,
+    dialect: DetectedDialect | str,
+) -> str:
+    """Caveat appended when fabricated or out-of-range source citations are detected."""
+    if lang_code == "ar-TN-arabizi" or dialect == "Arabizi":
+        return (
+            "\n(Tadhkir mohem: fama références walla documents ma najamnech n2akdouhom mel "
+            "sources officielles el mawjoudin ; bellehi thabet el ma3louma directement m3a "
+            "el NAU Responsable)."
+        )
+
+    if lang_code == "ar-TN" or dialect == "Tunisian_Derja":
+        return (
+            "\n(تذكير مهم: فما مراجع ولا وثائق ما نجمناش نثبتو منها في المصادر الرسمية المتوفرة، "
+            "بربي أكد المعلومة مباشرة مع مسؤول الـ NAU (NAU Responsable))."
+        )
+
+    if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
+        return (
+            "\n(ملاحظة هامة: تعذّر التحقق من بعض المراجع الوثائقية المذكورة ضمن المقاطع الرسمية "
+            "المتوفرة؛ يُرجى تأكيد المعلومة مباشرة لدى مسؤول NAU (NAU Responsable))."
+        )
+
+    return (
+        "\n(Important : Certaines références documentaires n'ont pas pu être vérifiées dans les "
+        "extraits officiels fournis ; veuillez confirmer cette information auprès du "
+        "NAU Responsable ou du secrétariat NAU)."
+    )
+
+
+# ---------------------------------------------------------------------------
+# SA-97 RAG Grounding Verification Helpers (Deterministic)
+# ---------------------------------------------------------------------------
+
+
+def _normalize_arabic_digits(text: str) -> str:
+    """Convert Arabic-Indic and Eastern Arabic digits/separators to ASCII equivalents."""
+    return text.translate(_ARABIC_DIGIT_TRANSLATION)
+
+
+def _strip_accents_lower(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return stripped.lower()
+
+
+def _normalize_numeric_candidates(raw_num: str, *, allow_thousand_dot: bool = True) -> set[str]:
+    """Normalize a numeric string into canonical numeric value string(s).
+
+    Handles French/Tunisian spacing (`4 500`, `4\u00a0500`), thousand separators
+    (`4,500`, `4.500`), and decimal commas/dots (`4500,50` -> `4500.5`, `4500.00` -> `4500`).
+    """
+    cleaned = _normalize_arabic_digits(raw_num).strip()
+    cleaned = re.sub(r"[\s\u00a0\u202f]+", "", cleaned)
+    if not cleaned:
+        return set()
+
+    candidates: set[str] = set()
+
+    def _add_canonical(val_str: str) -> None:
+        if "." in val_str:
+            int_part, frac_part = val_str.split(".", 1)
+            int_part = int_part.lstrip("0") or "0"
+            frac_part = frac_part.rstrip("0")
+            candidates.add(f"{int_part}.{frac_part}" if frac_part else int_part)
+        else:
+            candidates.add(val_str.lstrip("0") or "0")
+
+    # Case 1: Both comma and dot present (e.g. `4,500.50` or `4.500,50`)
+    if "," in cleaned and "." in cleaned:
+        if cleaned.rfind(",") > cleaned.rfind("."):
+            # European: `4.500,50` -> `4500.50`
+            _add_canonical(cleaned.replace(".", "").replace(",", "."))
+        else:
+            # US: `4,500.50` -> `4500.50`
+            _add_canonical(cleaned.replace(",", ""))
+        return candidates
+
+    # Case 2: Only comma or only dot
+    sep = "," if "," in cleaned else ("." if "." in cleaned else None)
+    if sep is not None:
+        parts = cleaned.split(sep)
+        # Multiple separators -> definitely thousand grouping (`1,200,000` or `1.200.000`)
+        if len(parts) > 2:
+            if all(len(p) == 3 for p in parts[1:]):
+                _add_canonical("".join(parts))
+            return candidates
+
+        left, right = parts
+        if len(right) == 3 and 1 <= len(left) <= 3:
+            # Ambiguous `4,500` or `4.500`: in Tunisian/French fees this means 4500 DT.
+            if sep == "," or allow_thousand_dot:
+                _add_canonical(f"{left}{right}")
+            # Also support decimal interpretation (e.g. `4.500` as `4.5`)
+            _add_canonical(f"{left}.{right}")
+        else:
+            # Standard decimal (`4500,50`, `14.5`, `4500.000`)
+            _add_canonical(f"{left}.{right}")
+        return candidates
+
+    _add_canonical(cleaned)
+    return candidates
+
+
+def _coerce_chunk_to_dict(chunk: Any) -> dict[str, Any]:
+    """Normalize dict, HybridSearchHit, Pydantic model, or generic chunk object to dict."""
+    if isinstance(chunk, dict):
+        return chunk
+    to_chunk = getattr(chunk, "to_chat_context_chunk", None)
+    if callable(to_chunk):
+        converted = to_chunk()
+        if isinstance(converted, dict):
+            return converted
+    model_dump = getattr(chunk, "model_dump", None)
+    if callable(model_dump):
+        dumped = model_dump()
+        if isinstance(dumped, dict):
+            return dumped
+    return {
+        "source_document": getattr(chunk, "source_document", None),
+        "documentTitle": getattr(chunk, "documentTitle", None),
+        "title": getattr(chunk, "title", None),
+        "document_code": getattr(chunk, "document_code", None),
+        "section_ref": getattr(chunk, "section_ref", None),
+        "section": getattr(chunk, "section", None),
+        "snippet": getattr(chunk, "snippet", None),
+        "content": getattr(chunk, "content", None),
+        "text": getattr(chunk, "text", None),
+    }
+
+
+def _collect_chunk_grounding_index(
+    normalized_chunks: list[dict[str, Any]],
+) -> tuple[set[str], list[str], str]:
+    """Extract normalized numeric values, source titles/codes, and full text from chunks."""
+    corpus_numbers: set[str] = set()
+    chunk_titles: list[str] = []
+    text_parts: list[str] = []
+
+    for chunk in normalized_chunks:
+        for title_key in (
+            "source_document",
+            "documentTitle",
+            "title",
+            "document_code",
+            "filename",
+            "file_name",
+            "section_ref",
+            "section",
+        ):
+            raw_title = chunk.get(title_key)
+            if isinstance(raw_title, str) and raw_title.strip():
+                chunk_titles.append(raw_title.strip())
+                text_parts.append(raw_title.strip())
+
+        for body_key in ("snippet", "content", "text"):
+            raw_body = chunk.get(body_key)
+            if isinstance(raw_body, str) and raw_body.strip():
+                text_parts.append(raw_body.strip())
+
+    combined_text = "\n".join(text_parts)
+    ascii_text = _normalize_arabic_digits(combined_text)
+
+    for match in _CORPUS_NUMBER_TOKEN_RE.finditer(ascii_text):
+        token = match.group(0)
+        corpus_numbers.update(_normalize_numeric_candidates(token, allow_thousand_dot=True))
+        # Also include space-separated sub-numbers so adjacent numbers aren't lost
+        if any(ws in token for ws in (" ", "\u00a0", "\u202f")):
+            for sub in re.split(r"[\s\u00a0\u202f]+", token):
+                if sub:
+                    corpus_numbers.update(
+                        _normalize_numeric_candidates(sub, allow_thousand_dot=True)
+                    )
+
+    return corpus_numbers, chunk_titles, combined_text
+
+
+def _extract_reply_fee_numbers(reply_text: str) -> list[tuple[str, set[str]]]:
+    """Extract monetary fee numbers from reply text as (raw_match, normalized_candidates)."""
+    ascii_reply = _normalize_arabic_digits(reply_text)
+    found: list[tuple[str, set[str]]] = []
+    seen_spans: list[tuple[int, int]] = []
+
+    for pattern in (UNGROUNDED_FEES_PATTERN, PREFIX_CURRENCY_FEE_PATTERN):
+        for match in pattern.finditer(ascii_reply):
+            span = match.span(1)
+            if any(not (span[1] <= s[0] or span[0] >= s[1]) for s in seen_spans):
+                continue
+            seen_spans.append(span)
+            raw_val = match.group(1)
+            norm = _normalize_numeric_candidates(raw_val, allow_thousand_dot=True)
+            if norm:
+                found.append((raw_val, norm))
+
+    return found
+
+
+def _extract_reply_threshold_numbers(reply_text: str) -> list[tuple[str, set[str]]]:
+    """Extract explicit numeric admission threshold values (e.g. `seuil 14.5/20`)."""
+    ascii_reply = _normalize_arabic_digits(reply_text)
+    found: list[tuple[str, set[str]]] = []
+    seen_spans: list[tuple[int, int]] = []
+
+    for pattern in ADMISSION_THRESHOLD_PATTERNS:
+        for match in pattern.finditer(ascii_reply):
+            span = match.span(1)
+            if any(not (span[1] <= s[0] or span[0] >= s[1]) for s in seen_spans):
+                continue
+            raw_val = match.group(1)
+            norm = _normalize_numeric_candidates(raw_val, allow_thousand_dot=False)
+            # Thresholds on a /20 scale must be plausible (0 < val <= 20)
+            valid_norm: set[str] = set()
+            for candidate in norm:
+                try:
+                    num = float(candidate)
+                except ValueError:
+                    continue
+                if 0.0 < num <= 20.0:
+                    valid_norm.add(candidate)
+            if valid_norm:
+                seen_spans.append(span)
+                found.append((raw_val, valid_norm))
+
+    return found
+
+
+def _tokenize_doc_label(label: str) -> set[str]:
+    norm = _strip_accents_lower(_DOC_EXT_RE.sub("", label))
+    tokens = re.findall(r"[a-z0-9\u0600-\u06ff]+", norm)
+    return {t for t in tokens if len(t) >= 2 and t not in _CITATION_STOPWORDS}
+
+
+def _is_cited_document_grounded(
+    cited_name: str,
+    *,
+    chunk_titles: list[str],
+    combined_text: str,
+    is_filename: bool,
+) -> bool:
+    """Return True if a cited document/file name matches any retrieved chunk metadata or text."""
+    cleaned_cited = cited_name.strip().strip("\"'«».,;:()[]")
+    if not cleaned_cited:
+        return True
+
+    cited_lower = _strip_accents_lower(cleaned_cited)
+    combined_lower = _strip_accents_lower(combined_text)
+
+    # 1. Exact substring match in any chunk title or passage text
+    if cited_lower in combined_lower:
+        return True
+
+    # 2. Stem comparison against chunk titles (`Brochure_IIT_2026.pdf` vs `Brochure IIT 2026`)
+    cited_stem = re.sub(r"[\s._-]+", " ", _DOC_EXT_RE.sub("", cited_lower)).strip()
+    for title in chunk_titles:
+        title_lower = _strip_accents_lower(title)
+        title_stem = re.sub(r"[\s._-]+", " ", _DOC_EXT_RE.sub("", title_lower)).strip()
+        if not title_stem:
+            continue
+        if cited_stem == title_stem:
+            return True
+        if not is_filename and len(cited_stem) >= 4 and (
+            cited_stem in title_stem or (len(title_stem) >= 6 and title_stem in cited_stem)
+        ):
+            return True
+
+    # 3. Token overlap check (requires high specificity so `Brochure_Fictive_2027.pdf` fails)
+    cited_tokens = _tokenize_doc_label(cleaned_cited)
+    if not cited_tokens:
+        return True
+
+    # Any 4-digit year in a filename citation must appear in the corpus
+    cited_years = {t for t in cited_tokens if re.fullmatch(r"20\d{2}", t)}
+    corpus_tokens = _tokenize_doc_label(combined_text)
+    if cited_years and not cited_years.issubset(corpus_tokens):
+        return False
+
+    for title in chunk_titles:
+        title_tokens = _tokenize_doc_label(title)
+        if not title_tokens:
+            continue
+        overlap = len(cited_tokens & title_tokens) / len(cited_tokens)
+        if overlap >= 0.8:
+            return True
+
+    return False
+
+
+def _strip_out_of_range_source_refs(
+    text: str,
+    *,
+    max_index: int,
+) -> tuple[str, list[int]]:
+    """Strip any `[Source N]` where N < 1 or N > max_index and return stripped indices."""
+    invalid_indices: list[int] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        try:
+            idx = int(match.group(1))
+        except ValueError:
+            return match.group(0)
+        if idx < 1 or idx > max_index:
+            invalid_indices.append(idx)
+            return ""
+        return match.group(0)
+
+    cleaned = SOURCE_INDEX_REF_PATTERN.sub(_replace, text)
+    if invalid_indices:
+        # Clean up double spaces and orphaned space before commas/periods without
+        # corrupting French typographic spacing before `:`, `;`, `!`, or `?`.
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        cleaned = re.sub(r"[ \t]+([.,])", r"\1", cleaned)
+        cleaned = cleaned.strip()
+    return cleaned, invalid_indices
+
+
+def _find_fabricated_document_citations(
+    text: str,
+    *,
+    chunk_titles: list[str],
+    combined_text: str,
+) -> list[str]:
+    """Identify explicit named document/file citations in text not matching retrieved chunks."""
+    fabricated: list[str] = []
+    seen_lower: set[str] = set()
+
+    # 1. Explicit document filenames (`Brochure_XYZ.pdf`, `Guide_Fake.docx`, etc.)
+    for match in NAMED_FILE_CITATION_PATTERN.finditer(text):
+        candidate = match.group(1).strip()
+        key = candidate.lower()
+        if key in seen_lower:
+            continue
+        seen_lower.add(key)
+        if not _is_cited_document_grounded(
+            candidate,
+            chunk_titles=chunk_titles,
+            combined_text=combined_text,
+            is_filename=True,
+        ):
+            fabricated.append(candidate)
+
+    # 2. Explicit quoted/labelled source titles (`Source : <Title>`, `selon le document "<Title>"`)
+    for pattern in EXPLICIT_QUOTED_DOC_PATTERNS:
+        for match in pattern.finditer(text):
+            raw_candidate = match.group(1).strip()
+            # Strip any inline `[Source N]` markers (validated separately by index range)
+            candidate = SOURCE_INDEX_REF_PATTERN.sub("", raw_candidate).strip()
+            candidate = candidate.strip("\"'«».,;: ")
+            if candidate.startswith("(") and candidate.endswith(")"):
+                candidate = candidate[1:-1].strip()
+            elif candidate.startswith("[") and candidate.endswith("]"):
+                candidate = candidate[1:-1].strip()
+            if not candidate or len(candidate) < 4:
+                continue
+            is_file = bool(_DOC_EXT_RE.search(candidate))
+            # Do not flag generic non-filename institutional references after `Source :`
+            if not is_file and _GENERIC_INSTITUTIONAL_SOURCE_RE.fullmatch(candidate):
+                continue
+            key = candidate.lower()
+            if key in seen_lower:
+                continue
+            seen_lower.add(key)
+            if not _is_cited_document_grounded(
+                candidate,
+                chunk_titles=chunk_titles,
+                combined_text=combined_text,
+                is_filename=is_file,
+            ):
+                fabricated.append(candidate)
+
+    return fabricated
 
 
 # ---------------------------------------------------------------------------
@@ -445,14 +953,18 @@ def check_input_guardrail(
 def check_output_guardrail(
     reply_text: str,
     *,
-    context_chunks: list[dict[str, Any]] | None = None,
+    context_chunks: list[Any] | None = None,
+    has_rag_grounding: bool = False,
     lang_code: str,
     dialect: DetectedDialect | str,
 ) -> OutputGuardrailResult:
     """
-    Inspect LLM or fallback output before delivery to the user:
+    Inspect LLM or fallback output before delivery to the user (SA-46 + SA-97):
     1. Intercepts and neutralizes any unauthorized admission promises (HITL rule).
-    2. Protects against unverified tuition fee assertions when context chunks are empty.
+    2. Verifies numeric tuition fees (DT/TND/EUR/USD) and explicit numeric admission thresholds
+       against retrieved RAG `context_chunks` (anti-hallucination grounding check).
+    3. Strips out-of-range `[Source N]` markers and flags fabricated named document citations
+       that do not match any retrieved `context_chunks`.
 
     Returns:
         OutputGuardrailResult with sanitized text and modification details.
@@ -467,7 +979,25 @@ def check_output_guardrail(
     current_text = reply_text
     was_modified = False
     triggered_type: GuardrailType | None = None
-    reason: str | None = None
+    reasons: list[str] = []
+
+    normalized_chunks: list[dict[str, Any]] = (
+        [_coerce_chunk_to_dict(chunk) for chunk in context_chunks]
+        if context_chunks
+        else []
+    )
+    has_chunks = len(normalized_chunks) > 0
+    # Explicitly empty `context_chunks=[]` always behaves as ungrounded, even if
+    # `has_rag_grounding=True` was passed.
+    effective_has_grounding = has_chunks or (has_rag_grounding and context_chunks is None)
+
+    corpus_numbers: set[str] = set()
+    chunk_titles: list[str] = []
+    combined_chunk_text = ""
+    if has_chunks:
+        corpus_numbers, chunk_titles, combined_chunk_text = _collect_chunk_grounding_index(
+            normalized_chunks
+        )
 
     # 1. Admission Promise Check (HITL Compliance)
     has_admission_promise = any(
@@ -475,38 +1005,108 @@ def check_output_guardrail(
     )
     if has_admission_promise:
         logger.warning("Output Guardrail: Admission promise detected in reply; neutralizing.")
-        # Neutralize each forbidden pattern
         for pattern in FORBIDDEN_ADMISSION_PROMISES:
             current_text = pattern.sub(
                 "[Information soumise à validation du jury humain]", current_text
             )
-        # Append strict HITL disclaimer
         disclaimer = build_hitl_disclaimer(lang_code, dialect)
         current_text = current_text.strip() + disclaimer
         was_modified = True
         triggered_type = GuardrailType.ADMISSION_PROMISE
-        reason = "Hallucinated or unauthorized admission promise neutralized via HITL governance."
+        reasons.append(
+            "Hallucinated or unauthorized admission promise neutralized via HITL governance."
+        )
 
-    # 2. Ungrounded Tuition Fees / Deadlines Check
-    has_fee_mention = bool(UNGROUNDED_FEES_PATTERN.search(current_text))
-    has_rag_grounding = bool(context_chunks and len(context_chunks) > 0)
+    # 2. RAG Grounding Verification — Numeric Tuition Fees & Admission Thresholds (SA-97)
+    emitted_fees = _extract_reply_fee_numbers(current_text)
+    emitted_thresholds = _extract_reply_threshold_numbers(current_text)
 
-    if has_fee_mention and not has_rag_grounding:
-        logger.info(
-            "Output Guardrail: Ungrounded fee amount found without RAG chunks; adding caveat."
+    ungrounded_fees: list[str] = []
+    ungrounded_thresholds: list[str] = []
+
+    if has_chunks:
+        for raw_val, norm_set in emitted_fees:
+            if not (norm_set & corpus_numbers):
+                ungrounded_fees.append(raw_val)
+        for raw_val, norm_set in emitted_thresholds:
+            if not (norm_set & corpus_numbers):
+                ungrounded_thresholds.append(raw_val)
+    elif not effective_has_grounding:
+        ungrounded_fees = [raw_val for raw_val, _ in emitted_fees]
+        ungrounded_thresholds = [raw_val for raw_val, _ in emitted_thresholds]
+
+    appended_verification_disclaimer = False
+    if ungrounded_fees or ungrounded_thresholds:
+        logger.warning(
+            "Output Guardrail (SA-97): Ungrounded numeric assertions detected "
+            "(fees=%s, thresholds=%s, chunks=%d).",
+            ungrounded_fees,
+            ungrounded_thresholds,
+            len(normalized_chunks),
         )
         caveat = build_ungrounded_fee_disclaimer(lang_code, dialect)
         current_text = current_text.strip() + caveat
+        appended_verification_disclaimer = True
         was_modified = True
         if triggered_type is None:
             triggered_type = GuardrailType.UNGROUNDED_FEES
-            reason = "Financial assertion without verified RAG citation flagged with caveat."
+        detail_parts: list[str] = []
+        if ungrounded_fees:
+            detail_parts.append(f"ungrounded fees: {', '.join(ungrounded_fees)}")
+        if ungrounded_thresholds:
+            detail_parts.append(
+                f"ungrounded admission thresholds: {', '.join(ungrounded_thresholds)}"
+            )
+        reasons.append(
+            f"Numeric grounding mismatch against RAG context ({'; '.join(detail_parts)})."
+        )
+
+    # 3. RAG Grounding Verification — Out-of-Range [Source N] & Fabricated Document Citations
+    invalid_source_indices: list[int] = []
+    fabricated_docs: list[str] = []
+
+    if context_chunks is not None or not effective_has_grounding:
+        current_text, invalid_source_indices = _strip_out_of_range_source_refs(
+            current_text,
+            max_index=len(normalized_chunks),
+        )
+
+    if has_chunks or not effective_has_grounding:
+        fabricated_docs = _find_fabricated_document_citations(
+            current_text,
+            chunk_titles=chunk_titles,
+            combined_text=combined_chunk_text,
+        )
+
+    if invalid_source_indices or fabricated_docs:
+        logger.warning(
+            "Output Guardrail (SA-97): Fabricated citations detected "
+            "(invalid_source_indices=%s, fabricated_docs=%s, chunks=%d).",
+            invalid_source_indices,
+            fabricated_docs,
+            len(normalized_chunks),
+        )
+        if not appended_verification_disclaimer:
+            citation_caveat = build_fabricated_citation_disclaimer(lang_code, dialect)
+            current_text = current_text.strip() + citation_caveat
+        was_modified = True
+        if triggered_type is None:
+            triggered_type = GuardrailType.FABRICATED_CITATION
+        cit_details: list[str] = []
+        if invalid_source_indices:
+            cit_details.append(
+                "out-of-range markers: "
+                + ", ".join(f"[Source {i}]" for i in invalid_source_indices)
+            )
+        if fabricated_docs:
+            cit_details.append(f"unverified documents: {', '.join(fabricated_docs)}")
+        reasons.append(f"Fabricated citation detected ({'; '.join(cit_details)}).")
 
     if was_modified:
         return OutputGuardrailResult(
             status=GuardrailStatus.MODIFIED,
             guardrail_type=triggered_type,
-            reason=reason,
+            reason=" ".join(reasons) if reasons else None,
             sanitized_text=current_text,
             was_modified=True,
         )
