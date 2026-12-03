@@ -125,6 +125,18 @@ export interface Citation {
 
 export type SourceCitation = Citation;
 
+export interface ToolCallTrace {
+  tool_name: string;
+  sub_agent: VisionSubAgentId;
+  permission_level: 'PUBLIC_READ' | 'AUTH_READ' | 'AUTH_STATE_CHANGE';
+  arguments?: Record<string, unknown>;
+  status: 'EXECUTED' | 'BLOCKED_AUTH' | 'BLOCKED_RBAC' | 'BLOCKED_HITL' | 'ERROR' | 'SKIPPED';
+  result_summary?: string | null;
+  source_attribution?: string | null;
+  latency_ms?: number;
+  error?: string | null;
+}
+
 export interface TrackRecommendation {
   trackCode: string;
   trackName: string;
@@ -159,6 +171,7 @@ export interface ChatMessage {
   detected_language?: string;
   detectedDialect?: 'French' | 'Tunisian_Derja' | 'Arabizi';
   citations?: SourceCitation[];
+  toolCalls?: ToolCallTrace[];
   cragStatus?: CragStatus;
   hasGrounding?: boolean;
   recommendations?: TrackRecommendation[];
