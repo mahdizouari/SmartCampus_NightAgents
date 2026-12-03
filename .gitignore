@@ -60,6 +60,9 @@ Thumbs.db
 .vscode/
 *.swp
 
-# ── Local agent context & scratch diagram tests ──
-.agents/
+# ── Personal local agent configs & scratch diagram tests ──
+.agents/rules/mehdi-*
+.agents/rules/*.local.md
+.agents/skills/mahdi-*
+.agents/skills/mehdi-*
 test_*.puml
