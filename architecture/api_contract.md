@@ -24,7 +24,7 @@ L'ensemble des URLs de l'API est piloté par variables d'environnement (`.env`) 
 
 **Modules actifs implémentés dans `backend/app/api/v1/router.py` :**
 * `/api/v1/auth` : Sessions invités signées (`VISITOR`, TTL 7j), OTP email/SMS, Google OAuth 2.0, **fusion automatique Redis -> PostgreSQL (`VISITOR -> CANDIDATE`)**, rafraîchissement JWT et consentement INPDP (Loi 2004-63).
-* `/api/v1/chat` : Dialogue multilingue (FR, Fusha, Derja, Arabizi) orchestré par le superviseur LangGraph `VISION` (`qwen3:8b` `/no_think` / `smartcampus-vision-8b` sur Ollama local), enrichi par la recherche hybride automatique et le statut Corrective RAG (`SA-63`).
+* `/api/v1/chat` : Dialogue multilingue (FR, Fusha, Derja, Arabizi) orchestré par le superviseur LangGraph `VISION` (`aya-expanse:8b` / `smartcampus-aya-v2` ou alternative Apache 2.0 `qwen3:8b` `/no_think` sur Ollama local), enrichi par la recherche hybride automatique et le statut Corrective RAG (`SA-63`).
 * `/api/v1/rag` : Questions-réponses RAG dédiées (`1.2_Librarian`, `SA-63`) avec citations structurées (`[Source N]`), statut Corrective RAG (`GROUNDED | LOW_CONFIDENCE | NO_MATCH`) et refus déterministe zéro hallucination hors corpus officiel.
 * `/api/v1/voice-notes` : Transcription vocale locale sans clé (`WHISPER_PROVIDER=local`, `whisper-large-v3`) avec relecture obligatoire avant exécution par `VISION`.
 * `/api/v1/catalog` : Consultation publique (`GET`) et gestion CRUD cloisonnée par école pour le `Responsable` (`POST / PATCH / DELETE` via `require_catalog_manager` ; registre racine `/schools` via `require_catalog_admin`).
@@ -257,7 +257,7 @@ export type SourceCitation = Citation;
 ### Module 2 : Dialogue Multilingue `VISION` & Notes Vocales (`/chat`, `/voice-notes`)
 
 #### 2.1 `POST /chat/message` *(et `GET /chat/health`, `GET /chat/evaluate-dialect`)*
-* **Objectif :** Envoyer un tour texte au superviseur LangGraph `VISION` (`qwen3:8b` `/no_think` ou `smartcampus-vision-8b` sur Ollama local). Ouvert aux `VISITOR` (cookie/`X-Session-ID`) comme aux `CANDIDATE` (`Bearer JWT`).
+* **Objectif :** Envoyer un tour texte au superviseur LangGraph `VISION` (`aya-expanse:8b` ou alternative `qwen3:8b` `/no_think` sur Ollama local). Ouvert aux `VISITOR` (cookie/`X-Session-ID`) comme aux `CANDIDATE` (`Bearer JWT`).
 * **Request Schema (`ChatMessageRequest`) :**
 ```json
 {
@@ -299,7 +299,7 @@ export type SourceCitation = Citation;
   "suggested_actions": ["Vérifier mon éligibilité", "Comparer deux filières"],
   "actionPrompt": null,
   "provider": "ollama",
-  "model_used": "qwen3:8b",
+  "model_used": "aya-expanse:8b",
   "latency_ms": 940,
   "used_fallback": false,
   "comprehension_confidence": 0.92,
@@ -463,7 +463,7 @@ Implémenté dans `backend/app/api/v1/endpoints/rag.py`, `backend/app/services/r
   "llm": {
     "status": "ready",
     "provider": "ollama",
-    "model": "qwen3:8b",
+    "model": "aya-expanse:8b",
     "base_url": "http://host.docker.internal:11434",
     "api_key_configured": false,
     "fallback_enabled": true
@@ -546,7 +546,7 @@ Implémenté dans `backend/app/api/v1/endpoints/rag.py`, `backend/app/services/r
   "guardrail_triggered": false,
   "guardrail_action": null,
   "provider": "ollama",
-  "model_used": "qwen3:8b",
+  "model_used": "aya-expanse:8b",
   "used_fallback": false,
   "retrieval_latency_ms": 42,
   "total_latency_ms": 815,
