@@ -30,6 +30,7 @@ from app.schemas.chat import (
     ChatCitation,
     ChatMessageRequest,
     ChatMessageResponse,
+    CragStatus,
     DetectedDialect,
     LanguageHint,
     VisionSubAgent,
@@ -471,6 +472,8 @@ class VisionAgentState(TypedDict, total=False):
     tool_calls: list[dict[str, Any]]
     retrieved_chunks: list[dict[str, Any]]
     citations: list[dict[str, Any]]
+    crag_status: CragStatus | None
+    has_grounding: bool | None
     action_prompt: ActionPrompt | None
     suggested_actions: list[str]
 

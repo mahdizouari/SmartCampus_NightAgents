@@ -17,6 +17,7 @@ VisionSubAgent = Literal[
     "1.6_Registrar",
 ]
 ActionPrompt = Literal["AUTH_REQUIRED", "UPLOAD_RELEVE", "CONFIRM_SHORTLIST", "BOOK_SLOT"]
+CragStatus = Literal["GROUNDED", "LOW_CONFIDENCE", "NO_MATCH"]
 
 
 class ChatCitation(BaseModel):
@@ -25,12 +26,17 @@ class ChatCitation(BaseModel):
     id: str
     documentTitle: str
     source_document: str
+    document_id: str | None = None
     school: str | None = None
+    school_code: str | None = None
     program: str | None = None
     section: str | None = None
+    section_ref: str | None = None
     page: int | None = None
+    page_number: int | None = None
     snippet: str | None = None
     chunk_id: str | None = None
+    relevance_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class ChatTurnInput(BaseModel):
@@ -126,6 +132,14 @@ class ChatMessageResponse(BaseModel):
     candidate_status: str = Field(
         default="ANONYMOUS",
         description="Current candidate lifecycle status (ANONYMOUS..WITHDRAWN).",
+    )
+    crag_status: CragStatus | None = Field(
+        default=None,
+        description="Corrective RAG grounding verdict when automatic retrieval ran (SA-63).",
+    )
+    has_grounding: bool | None = Field(
+        default=None,
+        description="Whether the reply is grounded in official retrieved corpus chunks (SA-63).",
     )
 
 

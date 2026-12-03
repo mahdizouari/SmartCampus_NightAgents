@@ -6,6 +6,7 @@ import {
   CandidateStatus,
   ChatActionPrompt,
   ChatMessage,
+  CragStatus,
   TrackRecommendation,
   VisionSubAgentId,
 } from '@/types';
@@ -33,12 +34,22 @@ export interface ChatResponse {
   actionPrompt?: ChatActionPrompt;
   actor_stage?: ActorStage | string;
   candidate_status?: CandidateStatus;
+  crag_status?: CragStatus;
+  has_grounding?: boolean;
   citations?: {
     id: string;
     documentTitle: string;
     source_document?: string;
+    document_id?: string;
+    school?: string;
+    school_code?: string;
+    page?: number;
+    page_number?: number;
     section?: string;
+    section_ref?: string;
     snippet?: string;
+    chunk_id?: string;
+    relevance_score?: number;
   }[];
 }
 
@@ -90,9 +101,17 @@ class ChatService {
         citations: res.citations?.map((c) => ({
           id: c.id,
           documentTitle: c.documentTitle || c.source_document || 'Corpus Officiel NAU',
-          section: c.section,
+          source_document: c.source_document,
+          documentId: c.document_id ?? undefined,
+          schoolCode: c.school_code ?? c.school?.toLowerCase(),
+          pageNumber: c.page_number ?? c.page ?? undefined,
+          section: c.section ?? c.section_ref ?? undefined,
+          sectionRef: c.section_ref ?? c.section ?? undefined,
           snippet: c.snippet,
+          relevanceScore: c.relevance_score ?? undefined,
         })),
+        cragStatus: res.crag_status ?? undefined,
+        hasGrounding: res.has_grounding ?? undefined,
         actionPrompt: res.actionPrompt,
         actorStage: res.actor_stage
           ? normalizeRoleToActorStage(res.actor_stage, false)

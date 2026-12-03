@@ -105,15 +105,25 @@ export interface TranscriptSyncSummary {
 }
 
 /**
- * Chat & Conversation Types (VISION Front-Office)
+ * Chat & Conversation Types (VISION Front-Office & SA-63 RAG Grounding)
  */
-export interface SourceCitation {
+export type CragStatus = 'GROUNDED' | 'LOW_CONFIDENCE' | 'NO_MATCH';
+
+export interface Citation {
   id: string;
   documentTitle: string;
+  source_document?: string;
+  documentId?: string;
+  schoolCode?: string;
+  pageNumber?: number;
   section?: string;
+  sectionRef?: string;
   url?: string;
   snippet?: string;
+  relevanceScore?: number;
 }
+
+export type SourceCitation = Citation;
 
 export interface TrackRecommendation {
   trackCode: string;
@@ -149,6 +159,8 @@ export interface ChatMessage {
   detected_language?: string;
   detectedDialect?: 'French' | 'Tunisian_Derja' | 'Arabizi';
   citations?: SourceCitation[];
+  cragStatus?: CragStatus;
+  hasGrounding?: boolean;
   recommendations?: TrackRecommendation[];
   actionPrompt?: ChatActionPrompt;
   actorStage?: ActorStage;
@@ -269,6 +281,8 @@ export interface VoiceNoteProcessResponse {
   recommendations?: TrackRecommendation[];
   actionPrompt?: ChatActionPrompt;
   citations?: SourceCitation[];
+  crag_status?: CragStatus;
+  has_grounding?: boolean;
   actor_stage?: ActorStage | string;
   candidate_status?: CandidateStatus;
 }

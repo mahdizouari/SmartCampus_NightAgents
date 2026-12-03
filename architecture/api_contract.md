@@ -2,7 +2,7 @@
 
 > **Tâche :** `[SA-5]` Concevoir les API et les règles d'accès — Contrat d'API REST & Schémas (aligné Sprint 1 + Sprint 2)  
 > **Référence associée :** [rbac_matrix.md](./rbac_matrix.md) (`SA-5.1`)  
-> **Routeurs FastAPI actifs :** `backend/app/api/v1/router.py` (`/auth`, `/chat`, `/voice-notes`, `/catalog`, `/documents`, `/knowledge/documents`, `/health`)  
+> **Routeurs FastAPI actifs :** `backend/app/api/v1/router.py` (`/auth`, `/chat`, `/rag`, `/voice-notes`, `/catalog`, `/documents`, `/knowledge/documents`, `/health`)  
 > **Standard :** OpenAPI Specification v3.1 / RFC 7807 (Problem Details)
 
 ---
@@ -24,7 +24,8 @@ L'ensemble des URLs de l'API est piloté par variables d'environnement (`.env`) 
 
 **Modules actifs implémentés dans `backend/app/api/v1/router.py` :**
 * `/api/v1/auth` : Sessions invités signées (`VISITOR`, TTL 7j), OTP email/SMS, Google OAuth 2.0, **fusion automatique Redis -> PostgreSQL (`VISITOR -> CANDIDATE`)**, rafraîchissement JWT et consentement INPDP (Loi 2004-63).
-* `/api/v1/chat` : Dialogue multilingue (FR, Fusha, Derja, Arabizi) orchestré par le superviseur LangGraph `VISION` (`qwen3:8b` `/no_think` / `smartcampus-vision-8b` sur Ollama local).
+* `/api/v1/chat` : Dialogue multilingue (FR, Fusha, Derja, Arabizi) orchestré par le superviseur LangGraph `VISION` (`aya-expanse:8b` / `smartcampus-aya-v2` ou alternative Apache 2.0 `qwen3:8b` `/no_think` sur Ollama local), enrichi par la recherche hybride automatique et le statut Corrective RAG (`SA-63`).
+* `/api/v1/rag` : Questions-réponses RAG dédiées (`1.2_Librarian`, `SA-63`) avec citations structurées (`[Source N]`), statut Corrective RAG (`GROUNDED | LOW_CONFIDENCE | NO_MATCH`) et refus déterministe zéro hallucination hors corpus officiel.
 * `/api/v1/voice-notes` : Transcription vocale locale sans clé (`WHISPER_PROVIDER=local`, `whisper-large-v3`) avec relecture obligatoire avant exécution par `VISION`.
 * `/api/v1/catalog` : Consultation publique (`GET`) et gestion CRUD cloisonnée par école pour le `Responsable` (`POST / PATCH / DELETE` via `require_catalog_manager` ; registre racine `/schools` via `require_catalog_admin`).
 * `/api/v1/documents` : Extraction VLM locale sans clé (`qwen2.5vl:7b` sur Ollama) des relevés tunisiens (Bac & Licence) et synchronisation au profil PostgreSQL (`Bonus-1` & `Bonus-2`).
@@ -107,6 +108,25 @@ export type SchoolCode = 'iit' | 'isb' | 'isa';
 
 // --- Décision HITL Exclusive du Responsable ---
 export type AdmissionDecision = 'ADMITTED' | 'WAITLIST' | 'REJECTED';
+
+// --- Verdict Corrective RAG & Citations Officielles (SA-63) ---
+export type CragStatus = 'GROUNDED' | 'LOW_CONFIDENCE' | 'NO_MATCH';
+
+export interface Citation {
+  id: string;
+  documentTitle: string;
+  source_document?: string;
+  documentId?: string;
+  schoolCode?: string;
+  pageNumber?: number;
+  section?: string;
+  sectionRef?: string;
+  url?: string;
+  snippet?: string;
+  relevanceScore?: number;
+}
+
+export type SourceCitation = Citation;
 ```
 
 ---
@@ -237,7 +257,7 @@ export type AdmissionDecision = 'ADMITTED' | 'WAITLIST' | 'REJECTED';
 ### Module 2 : Dialogue Multilingue `VISION` & Notes Vocales (`/chat`, `/voice-notes`)
 
 #### 2.1 `POST /chat/message` *(et `GET /chat/health`, `GET /chat/evaluate-dialect`)*
-* **Objectif :** Envoyer un tour texte au superviseur LangGraph `VISION` (`qwen3:8b` `/no_think` ou `smartcampus-vision-8b` sur Ollama local). Ouvert aux `VISITOR` (cookie/`X-Session-ID`) comme aux `CANDIDATE` (`Bearer JWT`).
+* **Objectif :** Envoyer un tour texte au superviseur LangGraph `VISION` (`aya-expanse:8b` ou alternative `qwen3:8b` `/no_think` sur Ollama local). Ouvert aux `VISITOR` (cookie/`X-Session-ID`) comme aux `CANDIDATE` (`Bearer JWT`).
 * **Request Schema (`ChatMessageRequest`) :**
 ```json
 {
@@ -251,8 +271,8 @@ export type AdmissionDecision = 'ADMITTED' | 'WAITLIST' | 'REJECTED';
 {
   "session_id": "7f3b8b1a-9a6a-4d43-a664-984bb3014a02",
   "sessionId": "7f3b8b1a-9a6a-4d43-a664-984bb3014a02",
-  "reply_text": "Fi l'IIT fama plusieurs spécialités d'ingénieur habilitées...",
-  "reply": "Fi l'IIT fama plusieurs spécialités d'ingénieur habilitées...",
+  "reply_text": "Fi l'IIT fama plusieurs spécialités d'ingénieur habilitées [Source 1]...",
+  "reply": "Fi l'IIT fama plusieurs spécialités d'ingénieur habilitées [Source 1]...",
   "sub_agent": "1.2_Librarian",
   "subAgent": "1.2_Librarian",
   "detected_language": "ar-TN-arabizi",
@@ -263,15 +283,23 @@ export type AdmissionDecision = 'ADMITTED' | 'WAITLIST' | 'REJECTED';
       "id": "iit-formation-01",
       "documentTitle": "Formations IIT — Cycle Ingénieur",
       "source_document": "https://iit.tn/formation/",
+      "document_id": "4c92a7b1-2c10-49f1-8d3a-7f12e019ab34",
       "school": "IIT",
+      "school_code": "iit",
       "program": "Cycle Ingénieur",
-      "chunk_id": "chunk-iit-formation-01"
+      "page": 1,
+      "page_number": 1,
+      "section": "Spécialités d'ingénierie",
+      "section_ref": "Spécialités d'ingénierie",
+      "snippet": "Cycle ingénieur couvrant le génie informatique, le génie industriel, le génie civil et le génie mécanique.",
+      "chunk_id": "chunk-iit-formation-01",
+      "relevance_score": 0.8742
     }
   ],
   "suggested_actions": ["Vérifier mon éligibilité", "Comparer deux filières"],
   "actionPrompt": null,
   "provider": "ollama",
-  "model_used": "qwen3:8b",
+  "model_used": "aya-expanse:8b",
   "latency_ms": 940,
   "used_fallback": false,
   "comprehension_confidence": 0.92,
@@ -280,9 +308,15 @@ export type AdmissionDecision = 'ADMITTED' | 'WAITLIST' | 'REJECTED';
   "guardrail_triggered": false,
   "guardrail_action": null,
   "actor_stage": "VISITOR",
-  "candidate_status": "PROFILING"
+  "candidate_status": "PROFILING",
+  "crag_status": "GROUNDED",
+  "has_grounding": true
 }
 ```
+* **Ancrage Corrective RAG & Refus Zéro Hallucination (`SA-63`) :**
+  * Lorsque la recherche hybride automatique (`SA-61`) s'exécute durant un tour `VISION`, `ChatMessageResponse` expose `crag_status` (`"GROUNDED" | "LOW_CONFIDENCE" | "NO_MATCH"`) et `has_grounding` (`boolean`), et enrichit chaque élément de `citations[]` avec `document_id`, `school_code`, `page_number`, `section_ref` et `relevance_score` tout en conservant une compatibilité ascendante complète (`documentTitle`, `source_document`, `school`, `page`, `section`, `snippet`, `chunk_id`).
+  * **Comportement `NO_MATCH` :** Si `crag_status == "NO_MATCH"` (aucun passage officiel pertinent dans `knowledge.chunks`) sur un tour traité par `1.2_Librarian` ou portant sur un fait académique précis (frais, seuils d'admission, dates limites, bourses, prérequis, passerelles, spécialités), `VISION` court-circuite l'appel génératif et renvoie un refus déterministe dans le registre linguistique exact de l'utilisateur (`fr`, `ar`, `ar-TN`, `ar-TN-arabizi`) avec `citations: []`, `crag_status: "NO_MATCH"`, `has_grounding: false` et `used_fallback: true`, en orientant vers le `Responsable` NAU sans jamais inventer de chiffre ni promettre une admission.
+  * **Comportement `LOW_CONFIDENCE` :** Si `crag_status == "LOW_CONFIDENCE"`, un avertissement concis invitant à faire confirmer le point par le `Responsable` de l'école visée est ajouté dans la langue détectée.
 
 #### 2.2 `POST /voice-notes/transcribe` & `POST /voice-notes/process`
 * **Étape 1 (`POST /voice-notes/transcribe`, `multipart/form-data`) :** Transcrit un enregistrement vocal (`webm`, `mp4`, `m4a`, `mp3`, `wav`, `ogg` `<= 25 Mo`) via Whisper STT local sans clé (`WHISPER_PROVIDER=local`, `whisper-large-v3`) et retourne `VoiceNoteTranscribeResponse` avec `requires_review: true` **sans appeler le LLM avant validation utilisateur**.
@@ -412,3 +446,139 @@ Implémenté dans `backend/app/api/v1/endpoints/knowledge.py` (`SA-49`, `SA-50`,
 * **`POST /knowledge/documents/{document_id}/versions`**, **`GET /knowledge/documents/{document_id}/versions`**, **`POST /knowledge/documents/{document_id}/versions/{version_number}/activate`** (promotion atomique ou rollback).
 * **`GET /knowledge/documents/{document_id}/sync-jobs`** & **`GET /knowledge/documents/sync-jobs/{job_id}/logs`**.
 * **Synchronisation CLI du corpus officiel `https://iit.tn/` :** Les 42 documents Markdown scrapés dans `backend/data/corpus/iit/` sont synchronisés de manière idempotente via `backend/scripts/sync_iit_corpus.py`.
+
+---
+
+### Module 10 : Questions-Réponses RAG & Citations Structurées (`/rag` — `SA-63`)
+
+Implémenté dans `backend/app/api/v1/endpoints/rag.py`, `backend/app/services/rag_qa_service.py` et `backend/app/schemas/rag.py`, ce module expose directement le sous-agent `1.2_Librarian` adossé à la recherche hybride `pgvector` (`vector(1024)`, `bge-m3`) + recherche plein texte PostgreSQL `TSVECTOR` fusionnée par RRF (`SA-61`), à la sélection sous budget de jetons (`SA-62`) et aux garde-fous d'entrée/sortie (`SA-46`).
+
+#### 10.1 `GET /rag/health`
+* **Objectif :** Sonde de disponibilité agrégée de la pile RAG Q&A combinant l'état du fournisseur LLM local (`LlmHealthResponse`), du service d'embeddings `bge-m3`, du reranker Cross-Encoder (`BAAI/bge-reranker-v2-m3`) et des seuils Corrective RAG configurés.
+* **Contrôle d'accès :** Public (`VISITOR`, `CANDIDATE`, `RESPONSABLE`).
+* **Response `200 OK` (`RagHealthResponse`) :**
+```json
+{
+  "status": "ready",
+  "llm": {
+    "status": "ready",
+    "provider": "ollama",
+    "model": "aya-expanse:8b",
+    "base_url": "http://host.docker.internal:11434",
+    "api_key_configured": false,
+    "fallback_enabled": true
+  },
+  "embedding": {
+    "status": "ready",
+    "provider": "ollama",
+    "model": "bge-m3",
+    "dimension": 1024,
+    "base_url": "http://host.docker.internal:11434/v1",
+    "fallback_to_mock": true
+  },
+  "reranker_model": "BAAI/bge-reranker-v2-m3",
+  "reranker_enabled": false,
+  "min_relevance_score": 0.25,
+  "strong_relevance_score": 0.55
+}
+```
+
+#### 10.2 `POST /rag/ask`
+* **Objectif :** Produire une réponse factuelle strictement ancrée dans les passages officiels publiés de `knowledge.chunks` (`sub_agent: "1.2_Librarian"`), accompagnée de marqueurs `[Source 1]..[Source N]` alignés sur la liste structurée `citations[]` et d'un verdict Corrective RAG (`GROUNDED`, `LOW_CONFIDENCE` ou `NO_MATCH`).
+* **Contrôle d'accès « Give or Keep » & Limitation de débit invité :**
+  * **Accès public sans compte (`VISITOR`) :** Ouvert sans authentification préalable (`actor_stage: "VISITOR"`), protégé par le limiteur de débit invité `enforce_guest_chat_rate_limit` (cookie signé `smartcampus_guest_session`, `X-Session-ID` ou IP cliente ; renvoie `429 Too Many Requests` en cas de dépassement du quota).
+  * **Accès authentifié optionnel (`CANDIDATE` / `RESPONSABLE`) :** Si `Authorization: Bearer <JWT>` est fourni et valide, l'endpoint résout `actor_stage` via `resolve_actor_stage` sans appliquer le quota anonyme.
+* **Request Schema (`RagAskRequest`) :**
+  * `question` *(ou alias d'entrée `query`)* : `string` obligatoire (`1..4000` caractères, nettoyée par `strip()`, `422` si vide/blanche).
+  * `campus_scope` : `"all" | "IIT" | "ISB" | "ISA" | "iit" | "isb" | "isa" | "nau_common"` (défaut `"all"`).
+  * `category` : `string | null` (défaut `null`, ex. `"program_catalog"`, `"admissions_guide"`).
+  * `language_hint` : `"auto" | "fr" | "derja" | "arabizi"` (défaut `"auto"`).
+  * `top_k` : `integer` (`1..20`, défaut `5`).
+  * `min_score` : `number | null` (`0.0..1.0`, défaut `null`, surcharge optionnelle du seuil minimal CRAG).
+  * `include_nau_common` : `boolean` (défaut `true`, inclut le socle transversal `nau_common` lors d'un filtrage par école).
+  * `enable_rerank` : `boolean | null` (défaut `null`, surcharge optionnelle du reranking Cross-Encoder).
+  * `max_context_tokens` : `integer` (`256..4000`, défaut `1500`, budget strict d'injection de contexte `SA-62`).
+```json
+{
+  "question": "Quelles sont les spécialités du cycle ingénieur génie informatique à l'IIT ?",
+  "campus_scope": "IIT",
+  "category": null,
+  "language_hint": "auto",
+  "top_k": 5,
+  "min_score": null,
+  "include_nau_common": true,
+  "enable_rerank": null,
+  "max_context_tokens": 1500
+}
+```
+* **Response `200 OK` — Cas Ancré (`RagAskResponse`, `crag_status = "GROUNDED"`) :**
+```json
+{
+  "question": "Quelles sont les spécialités du cycle ingénieur génie informatique à l'IIT ?",
+  "normalized_query": "quelles sont les specialites du cycle ingenieur genie informatique a l'iit ?",
+  "answer": "Le cycle ingénieur en Génie Informatique à l'IIT propose notamment les parcours Génie Logiciel et Informatique Décisionnelle ainsi que Science des Données et Intelligence Artificielle [Source 1]. Toute décision finale d'admission demeure soumise à la validation humaine du Responsable pédagogique.",
+  "sub_agent": "1.2_Librarian",
+  "campus_scope": "IIT",
+  "detected_language": "fr",
+  "detected_dialect": "French",
+  "crag_status": "GROUNDED",
+  "has_grounding": true,
+  "refused": false,
+  "refusal_reason": null,
+  "citations": [
+    {
+      "index": 1,
+      "document_id": "4c92a7b1-2c10-49f1-8d3a-7f12e019ab34",
+      "chunk_id": "8a11f0e2-3d44-4b88-9c12-5a66e71209bc",
+      "source_document": "Formations IIT — Cycle Ingénieur Génie Informatique",
+      "document_code": "IIT_ING_GI",
+      "school_code": "iit",
+      "category": "program_catalog",
+      "page_number": 1,
+      "section_ref": "Options et parcours habilités",
+      "snippet": "Le département Génie Informatique prépare au diplôme national d'ingénieur à travers des spécialités dédiées au génie logiciel, à l'informatique décisionnelle et à l'intelligence artificielle.",
+      "relevance_score": 0.8914,
+      "dense_score": 0.864,
+      "lexical_score": 0.9188
+    }
+  ],
+  "total_candidates": 5,
+  "reranker_used": false,
+  "guardrail_triggered": false,
+  "guardrail_action": null,
+  "provider": "ollama",
+  "model_used": "aya-expanse:8b",
+  "used_fallback": false,
+  "retrieval_latency_ms": 42,
+  "total_latency_ms": 815,
+  "actor_stage": "VISITOR"
+}
+```
+* **Response `200 OK` — Cas Hors Corpus ou Bloqué Garde-Fou (`crag_status = "NO_MATCH"`, `refused = true`) :**
+  * Si aucun passage du corpus officiel n'atteint le seuil de pertinence (`refusal_reason: "NO_OFFICIAL_CORPUS_MATCH"`) ou si le garde-fou d'entrée bloque la requête (injection de prompt, tentative de contournement HITL), aucun appel LLM n'est effectué et `citations` reste vide (`[]`) :
+```json
+{
+  "question": "Quel est le tarif exact du parking souterrain à l'IIT ?",
+  "normalized_query": "Quel est le tarif exact du parking souterrain à l'IIT ?",
+  "answer": "Je ne dispose d'aucun passage officiel dans le corpus actuel de NAU (IIT / ISB / ISA) permettant de confirmer cette information. Afin de ne jamais inventer de frais, seuils d'admission, dates limites ou conditions non vérifiées, je ne peux pas répondre sans source officielle. Veuillez confirmer directement auprès du NAU Responsable ou du secrétariat administratif de l'établissement.",
+  "sub_agent": "1.2_Librarian",
+  "campus_scope": "all",
+  "detected_language": "fr",
+  "detected_dialect": "French",
+  "crag_status": "NO_MATCH",
+  "has_grounding": false,
+  "refused": true,
+  "refusal_reason": "NO_OFFICIAL_CORPUS_MATCH",
+  "citations": [],
+  "total_candidates": 0,
+  "reranker_used": false,
+  "guardrail_triggered": false,
+  "guardrail_action": null,
+  "provider": "crag_guard",
+  "model_used": "deterministic-refusal",
+  "used_fallback": true,
+  "retrieval_latency_ms": 18,
+  "total_latency_ms": 19,
+  "actor_stage": "VISITOR"
+}
+```
