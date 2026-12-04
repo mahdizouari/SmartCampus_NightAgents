@@ -3,6 +3,7 @@
 from app.services import (
     appointment_service,
     chunking_service,
+    eligibility_service,
     embedding_service,
     rag_retrieval_service,
     whisper_service,
@@ -18,6 +19,7 @@ __all__ = [
     "appointment_service",
     "whisper_service",
     "chunking_service",
+    "eligibility_service",
     "embedding_service",
     "rag_retrieval_service",
 ]
