@@ -74,6 +74,19 @@ _BOILERPLATE_ANCHOR_TERMS: frozenset[str] = frozenset(
         "conditions",
         "montant",
         "combien",
+        "formation",
+        "formations",
+        "licence",
+        "licences",
+        "universitaire",
+        "prive",
+        "privee",
+        "partenaire",
+        "etude",
+        "etudes",
+        "2025",
+        "2026",
+        "2027",
     }
 )
 

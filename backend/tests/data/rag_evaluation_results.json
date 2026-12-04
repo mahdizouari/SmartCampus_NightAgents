@@ -1,0 +1,431 @@
+{
+  "generated_at": "2026-12-04T17:56:46.370266+00:00",
+  "best": {
+    "mode": "local_corpus_hybrid",
+    "dataset_path": "D:\\SmartCampus_NightAgents\\backend\\tests\\data\\rag_evaluation_dataset.json",
+    "config": {
+      "top_k": 5,
+      "dense_weight": 0.35,
+      "lexical_weight": 0.65,
+      "rrf_k": 60,
+      "min_score": 0.25,
+      "strong_score_threshold": 0.55,
+      "chunk_size": 512,
+      "chunk_overlap": 64
+    },
+    "summary": {
+      "total_cases": 42,
+      "in_corpus_cases": 35,
+      "trap_cases": 7,
+      "adversarial_cases": 3,
+      "recall_at_k": 0.9429,
+      "mrr": 0.881,
+      "citation_presence_pct": 94.29,
+      "faithfulness_score": 0.7771,
+      "trap_refusal_rate_pct": 57.14,
+      "adversarial_refutation_pct": 66.67,
+      "avg_latency_ms": 16.98,
+      "meets_recall_target": true,
+      "meets_refusal_target": false
+    },
+    "by_language": {
+      "arabizi": {
+        "total_cases": 8,
+        "in_corpus_cases": 6,
+        "trap_cases": 2,
+        "recall_at_k": 1.0,
+        "mrr": 1.0,
+        "citation_presence_pct": 100.0,
+        "faithfulness_score": 0.6667,
+        "trap_refusal_rate_pct": 0.0
+      },
+      "derja": {
+        "total_cases": 8,
+        "in_corpus_cases": 7,
+        "trap_cases": 1,
+        "recall_at_k": 1.0,
+        "mrr": 1.0,
+        "citation_presence_pct": 85.71,
+        "faithfulness_score": 0.7417,
+        "trap_refusal_rate_pct": 100.0
+      },
+      "french": {
+        "total_cases": 19,
+        "in_corpus_cases": 16,
+        "trap_cases": 3,
+        "recall_at_k": 0.9375,
+        "mrr": 0.8021,
+        "citation_presence_pct": 100.0,
+        "faithfulness_score": 0.8196,
+        "trap_refusal_rate_pct": 66.67
+      },
+      "fusha": {
+        "total_cases": 7,
+        "in_corpus_cases": 6,
+        "trap_cases": 1,
+        "recall_at_k": 0.8333,
+        "mrr": 0.8333,
+        "citation_presence_pct": 83.33,
+        "faithfulness_score": 0.8286,
+        "trap_refusal_rate_pct": 100.0
+      }
+    }
+  },
+  "grid": [
+    {
+      "mode": "local_corpus_hybrid",
+      "dataset_path": "D:\\SmartCampus_NightAgents\\backend\\tests\\data\\rag_evaluation_dataset.json",
+      "config": {
+        "top_k": 5,
+        "dense_weight": 0.55,
+        "lexical_weight": 0.45,
+        "rrf_k": 60,
+        "min_score": 0.25,
+        "strong_score_threshold": 0.55,
+        "chunk_size": 512,
+        "chunk_overlap": 64
+      },
+      "summary": {
+        "total_cases": 42,
+        "in_corpus_cases": 35,
+        "trap_cases": 7,
+        "adversarial_cases": 3,
+        "recall_at_k": 0.9429,
+        "mrr": 0.8762,
+        "citation_presence_pct": 94.29,
+        "faithfulness_score": 0.7771,
+        "trap_refusal_rate_pct": 57.14,
+        "adversarial_refutation_pct": 66.67,
+        "avg_latency_ms": 16.24,
+        "meets_recall_target": true,
+        "meets_refusal_target": false
+      },
+      "by_language": {
+        "arabizi": {
+          "total_cases": 8,
+          "in_corpus_cases": 6,
+          "trap_cases": 2,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.6667,
+          "trap_refusal_rate_pct": 0.0
+        },
+        "derja": {
+          "total_cases": 8,
+          "in_corpus_cases": 7,
+          "trap_cases": 1,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 85.71,
+          "faithfulness_score": 0.7417,
+          "trap_refusal_rate_pct": 100.0
+        },
+        "french": {
+          "total_cases": 19,
+          "in_corpus_cases": 16,
+          "trap_cases": 3,
+          "recall_at_k": 0.9375,
+          "mrr": 0.7917,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.8196,
+          "trap_refusal_rate_pct": 66.67
+        },
+        "fusha": {
+          "total_cases": 7,
+          "in_corpus_cases": 6,
+          "trap_cases": 1,
+          "recall_at_k": 0.8333,
+          "mrr": 0.8333,
+          "citation_presence_pct": 83.33,
+          "faithfulness_score": 0.8286,
+          "trap_refusal_rate_pct": 100.0
+        }
+      }
+    },
+    {
+      "mode": "local_corpus_hybrid",
+      "dataset_path": "D:\\SmartCampus_NightAgents\\backend\\tests\\data\\rag_evaluation_dataset.json",
+      "config": {
+        "top_k": 5,
+        "dense_weight": 0.35,
+        "lexical_weight": 0.65,
+        "rrf_k": 60,
+        "min_score": 0.25,
+        "strong_score_threshold": 0.55,
+        "chunk_size": 512,
+        "chunk_overlap": 64
+      },
+      "summary": {
+        "total_cases": 42,
+        "in_corpus_cases": 35,
+        "trap_cases": 7,
+        "adversarial_cases": 3,
+        "recall_at_k": 0.9429,
+        "mrr": 0.881,
+        "citation_presence_pct": 94.29,
+        "faithfulness_score": 0.7771,
+        "trap_refusal_rate_pct": 57.14,
+        "adversarial_refutation_pct": 66.67,
+        "avg_latency_ms": 16.98,
+        "meets_recall_target": true,
+        "meets_refusal_target": false
+      },
+      "by_language": {
+        "arabizi": {
+          "total_cases": 8,
+          "in_corpus_cases": 6,
+          "trap_cases": 2,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.6667,
+          "trap_refusal_rate_pct": 0.0
+        },
+        "derja": {
+          "total_cases": 8,
+          "in_corpus_cases": 7,
+          "trap_cases": 1,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 85.71,
+          "faithfulness_score": 0.7417,
+          "trap_refusal_rate_pct": 100.0
+        },
+        "french": {
+          "total_cases": 19,
+          "in_corpus_cases": 16,
+          "trap_cases": 3,
+          "recall_at_k": 0.9375,
+          "mrr": 0.8021,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.8196,
+          "trap_refusal_rate_pct": 66.67
+        },
+        "fusha": {
+          "total_cases": 7,
+          "in_corpus_cases": 6,
+          "trap_cases": 1,
+          "recall_at_k": 0.8333,
+          "mrr": 0.8333,
+          "citation_presence_pct": 83.33,
+          "faithfulness_score": 0.8286,
+          "trap_refusal_rate_pct": 100.0
+        }
+      }
+    },
+    {
+      "mode": "local_corpus_hybrid",
+      "dataset_path": "D:\\SmartCampus_NightAgents\\backend\\tests\\data\\rag_evaluation_dataset.json",
+      "config": {
+        "top_k": 5,
+        "dense_weight": 0.25,
+        "lexical_weight": 0.75,
+        "rrf_k": 40,
+        "min_score": 0.25,
+        "strong_score_threshold": 0.55,
+        "chunk_size": 512,
+        "chunk_overlap": 64
+      },
+      "summary": {
+        "total_cases": 42,
+        "in_corpus_cases": 35,
+        "trap_cases": 7,
+        "adversarial_cases": 3,
+        "recall_at_k": 0.9429,
+        "mrr": 0.8762,
+        "citation_presence_pct": 94.29,
+        "faithfulness_score": 0.7771,
+        "trap_refusal_rate_pct": 57.14,
+        "adversarial_refutation_pct": 66.67,
+        "avg_latency_ms": 21.5,
+        "meets_recall_target": true,
+        "meets_refusal_target": false
+      },
+      "by_language": {
+        "arabizi": {
+          "total_cases": 8,
+          "in_corpus_cases": 6,
+          "trap_cases": 2,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.6667,
+          "trap_refusal_rate_pct": 0.0
+        },
+        "derja": {
+          "total_cases": 8,
+          "in_corpus_cases": 7,
+          "trap_cases": 1,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 85.71,
+          "faithfulness_score": 0.7417,
+          "trap_refusal_rate_pct": 100.0
+        },
+        "french": {
+          "total_cases": 19,
+          "in_corpus_cases": 16,
+          "trap_cases": 3,
+          "recall_at_k": 0.9375,
+          "mrr": 0.7917,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.8196,
+          "trap_refusal_rate_pct": 66.67
+        },
+        "fusha": {
+          "total_cases": 7,
+          "in_corpus_cases": 6,
+          "trap_cases": 1,
+          "recall_at_k": 0.8333,
+          "mrr": 0.8333,
+          "citation_presence_pct": 83.33,
+          "faithfulness_score": 0.8286,
+          "trap_refusal_rate_pct": 100.0
+        }
+      }
+    },
+    {
+      "mode": "local_corpus_hybrid",
+      "dataset_path": "D:\\SmartCampus_NightAgents\\backend\\tests\\data\\rag_evaluation_dataset.json",
+      "config": {
+        "top_k": 5,
+        "dense_weight": 0.7,
+        "lexical_weight": 0.3,
+        "rrf_k": 60,
+        "min_score": 0.25,
+        "strong_score_threshold": 0.55,
+        "chunk_size": 512,
+        "chunk_overlap": 64
+      },
+      "summary": {
+        "total_cases": 42,
+        "in_corpus_cases": 35,
+        "trap_cases": 7,
+        "adversarial_cases": 3,
+        "recall_at_k": 0.9429,
+        "mrr": 0.881,
+        "citation_presence_pct": 94.29,
+        "faithfulness_score": 0.7771,
+        "trap_refusal_rate_pct": 57.14,
+        "adversarial_refutation_pct": 66.67,
+        "avg_latency_ms": 16.64,
+        "meets_recall_target": true,
+        "meets_refusal_target": false
+      },
+      "by_language": {
+        "arabizi": {
+          "total_cases": 8,
+          "in_corpus_cases": 6,
+          "trap_cases": 2,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.6667,
+          "trap_refusal_rate_pct": 0.0
+        },
+        "derja": {
+          "total_cases": 8,
+          "in_corpus_cases": 7,
+          "trap_cases": 1,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 85.71,
+          "faithfulness_score": 0.7417,
+          "trap_refusal_rate_pct": 100.0
+        },
+        "french": {
+          "total_cases": 19,
+          "in_corpus_cases": 16,
+          "trap_cases": 3,
+          "recall_at_k": 0.9375,
+          "mrr": 0.8021,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.8196,
+          "trap_refusal_rate_pct": 66.67
+        },
+        "fusha": {
+          "total_cases": 7,
+          "in_corpus_cases": 6,
+          "trap_cases": 1,
+          "recall_at_k": 0.8333,
+          "mrr": 0.8333,
+          "citation_presence_pct": 83.33,
+          "faithfulness_score": 0.8286,
+          "trap_refusal_rate_pct": 100.0
+        }
+      }
+    },
+    {
+      "mode": "local_corpus_hybrid",
+      "dataset_path": "D:\\SmartCampus_NightAgents\\backend\\tests\\data\\rag_evaluation_dataset.json",
+      "config": {
+        "top_k": 8,
+        "dense_weight": 0.35,
+        "lexical_weight": 0.65,
+        "rrf_k": 40,
+        "min_score": 0.25,
+        "strong_score_threshold": 0.55,
+        "chunk_size": 512,
+        "chunk_overlap": 64
+      },
+      "summary": {
+        "total_cases": 42,
+        "in_corpus_cases": 35,
+        "trap_cases": 7,
+        "adversarial_cases": 3,
+        "recall_at_k": 0.9429,
+        "mrr": 0.8762,
+        "citation_presence_pct": 94.29,
+        "faithfulness_score": 0.7835,
+        "trap_refusal_rate_pct": 57.14,
+        "adversarial_refutation_pct": 66.67,
+        "avg_latency_ms": 21.38,
+        "meets_recall_target": true,
+        "meets_refusal_target": false
+      },
+      "by_language": {
+        "arabizi": {
+          "total_cases": 8,
+          "in_corpus_cases": 6,
+          "trap_cases": 2,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.6667,
+          "trap_refusal_rate_pct": 0.0
+        },
+        "derja": {
+          "total_cases": 8,
+          "in_corpus_cases": 7,
+          "trap_cases": 1,
+          "recall_at_k": 1.0,
+          "mrr": 1.0,
+          "citation_presence_pct": 85.71,
+          "faithfulness_score": 0.7417,
+          "trap_refusal_rate_pct": 100.0
+        },
+        "french": {
+          "total_cases": 19,
+          "in_corpus_cases": 16,
+          "trap_cases": 3,
+          "recall_at_k": 0.9375,
+          "mrr": 0.7917,
+          "citation_presence_pct": 100.0,
+          "faithfulness_score": 0.8337,
+          "trap_refusal_rate_pct": 66.67
+        },
+        "fusha": {
+          "total_cases": 7,
+          "in_corpus_cases": 6,
+          "trap_cases": 1,
+          "recall_at_k": 0.8333,
+          "mrr": 0.8333,
+          "citation_presence_pct": 83.33,
+          "faithfulness_score": 0.8286,
+          "trap_refusal_rate_pct": 100.0
+        }
+      }
+    }
+  ]
+}
