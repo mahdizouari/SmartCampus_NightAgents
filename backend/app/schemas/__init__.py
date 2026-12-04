@@ -1,5 +1,16 @@
 """Pydantic schemas for data validation."""
 
+from app.schemas.appointment import (
+    AppointmentBookRequest,
+    AppointmentCancelRequest,
+    AppointmentListResponse,
+    AppointmentRescheduleRequest,
+    AppointmentResponse,
+    SlotHoldRequest,
+    SlotHoldResponse,
+    SlotListResponse,
+    SlotResponse,
+)
 from app.schemas.eligibility import (
     CriterionScoreBreakdown,
     EligibilityEvaluationRequest,
@@ -64,6 +75,15 @@ __all__ = [
     "SchoolScopeFilter",
     "SubjectGradeInput",
     "SubjectMatchDetail",
+    "SlotResponse",
+    "SlotListResponse",
+    "SlotHoldRequest",
+    "SlotHoldResponse",
+    "AppointmentBookRequest",
+    "AppointmentRescheduleRequest",
+    "AppointmentCancelRequest",
+    "AppointmentResponse",
+    "AppointmentListResponse",
     "MessageTurn",
     "HotConversationResponse",
     "GuestSessionResponse",

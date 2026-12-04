@@ -30,11 +30,11 @@ L'ensemble des URLs de l'API est piloté par variables d'environnement (`.env`) 
 * `/api/v1/catalog` : Consultation publique (`GET`) et gestion CRUD cloisonnée par école pour le `Responsable` (`POST / PATCH / DELETE` via `require_catalog_manager` ; registre racine `/schools` via `require_catalog_admin`).
 * `/api/v1/documents` : Extraction VLM locale sans clé (`qwen2.5vl:7b` sur Ollama) des relevés tunisiens (Bac & Licence) et synchronisation au profil PostgreSQL (`Bonus-1` & `Bonus-2`).
 * `/api/v1/knowledge/documents` : Gestion du corpus officiel RAG (`SA-49` / `SA-50` / `SA-56`), détection de changements `SHA-256`, versioning immuable, promotion/rollback et suivi des jobs `bge-m3` (`vector(1024)`), alimenté notamment par les 42 documents officiels `https://iit.tn/` (`backend/data/corpus/iit/` + `backend/scripts/sync_iit_corpus.py`).
+* `/api/v1/appointments` : Gestion déterministe des créneaux `core.slot` (`FREE -> HELD -> BOOKED`, `SELECT ... FOR UPDATE`) et des rendez-vous d'entretien `core.appointment` (`JARVIS 2.1_Scheduler` — `SA-83`), reports plafonnés à 2 avec escalade automatique `422 RESCHEDULE_LIMIT_EXCEEDED` vers `core.rh_ticket`, et libération de créneau sur annulation.
 
 **Modules cibles complémentaires (Sprint 2 / Sprint 3) :**
-* `/api/v1/orientation` : Règles d'éligibilité YAML (`1.3_Gatekeeper`) et `score_compatibilite()` (`1.5_Advisor`).
+* `/api/v1/orientation` : Règles d'éligibilité (`1.3_Gatekeeper`) et `score_compatibilite()` (`1.5_Advisor`).
 * `/api/v1/enrolment` : Soumission atomique de préinscription (`core` + `<school>.dossiers` + `core.outbox`) et QCM ciblé (`1.6_Registrar`).
-* `/api/v1/scheduling` : Créneaux `FREE / HELD / BOOKED` (`SELECT ... FOR UPDATE`) et reports plafonnés à 2 (`JARVIS 2.1_Scheduler`).
 * `/api/v1/rh` : File d'escalade `Human RH` (`owner in {JARVIS, RH:<user>}`).
 * `/api/v1/responsable` : Disponibilités d'entretiens, suivi des dossiers/briefs 1 page et **décision finale HITL signée (`ADMITTED | WAITLIST | REJECTED`)**.
 
@@ -455,11 +455,14 @@ export type SourceCitation = Citation;
 
 ---
 
-### Module 5 : Prise de Rendez-vous & Relances (`/scheduling` — Contrat Sprint 3)
+### Module 5 : Prise de Rendez-vous & Créneaux d'Entretien (`/appointments` — `JARVIS 2.1_Scheduler`, Actif `SA-83`)
 
-* **`GET /scheduling/slots` :** Créneaux `FREE` publiés par le `Responsable` de l'école cible.
-* **`POST /scheduling/appointments/book` :** Verrouillage atomique `SELECT ... FOR UPDATE` + `UNIQUE(responsable_id, start_time)` (`JARVIS 2.1_Scheduler`).
-* **`POST /scheduling/appointments/{id}/reschedule` :** Plafonné à **2 reports maximum** (`reschedules <= 2`) ; à la 3e demande, retourne `422 RESCHEDULE_LIMIT_EXCEEDED` et ouvre automatiquement un ticket `core.rh_ticket`.
+* **`GET /appointments/slots` :** Liste les créneaux `FREE` publiés dans `core.slot` (filtres `school_code`, `responsable_id`, `from_time`, `to_time`, `include_booked` réservé au staff) et libère automatiquement les verrous `HELD` expirés (`held_until <= NOW()`). Lecture publique sans PII (Give-or-Keep) ; les comptes `responsable` sont automatiquement cloisonnés à leur `school_scope`.
+* **`POST /appointments/slots/{slot_id}/hold` :** Verrouillage temporaire atomique `FREE -> HELD` (`SELECT ... FOR UPDATE`, TTL configurable 1–60 min, défaut 10 min). Authentification JWT requise (`401` si anonyme).
+* **`POST /appointments/book` :** Réservation atomique `FREE -> HELD -> BOOKED` (ou `HELD -> BOOKED` pour le même candidat) via `SELECT ... FOR UPDATE` + `uq_slot_responsable_start` + `uq_appointment_active_slot` (`0` double réservation ; `409 SLOT_UNAVAILABLE` en cas de concurrence). Supporte `idempotency_key` pour rejeu idempotent (`idempotent_replay: true`), fait transiter `candidate.status` vers `SCHEDULED` (sans jamais modifier `ADMITTED | WAITLIST | REJECTED`), bloque si `candidate.owner` commence par `RH:` (`409 RH_OWNERSHIP_ACTIVE`), et journalise `core.appointment_event`, `core.audit_log` (sans PII) et `core.outbox` (`appointment_booked`).
+* **`GET /appointments/my` & `GET /appointments/{appointment_id}` :** Consultation des rendez-vous avec anti-IDOR strict (`student` limité à son propre `candidate_id`) et cloisonnement `school_scope` fail-closed pour `responsable`.
+* **`POST /appointments/{appointment_id}/reschedule` :** Échange atomique d'ancien et nouveau créneaux (verrouillés en ordre UUID croissant anti-deadlock), plafonné à **2 reports maximum** (`reschedules <= 2`). À la **3e tentative** (`reschedules >= 2`), passe `appointment.state` et `candidate.status` à `ESCALATED`, bascule `candidate.owner = "RH:unassigned"`, ouvre automatiquement un ticket `OPEN` dans `core.rh_ticket` (`reason_code = "RESCHEDULE_LIMIT_EXCEEDED"`), journalise l'audit/outbox et retourne **`422 Unprocessable Entity`** (`error_code: "RESCHEDULE_LIMIT_EXCEEDED"` avec `rh_ticket_id`).
+* **`POST /appointments/{appointment_id}/cancel` :** Annule le rendez-vous (`CANCELLED`), libère immédiatement le créneau dans `core.slot` (`FREE`), et enregistre `core.appointment_event`, `core.audit_log` et `core.outbox` (`appointment_cancelled`) sans jamais annuler le dossier candidat.
 
 ---
 
