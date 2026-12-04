@@ -10,14 +10,19 @@ import { chatService } from '@/services/chat-service';
 import { useLanguage } from '@/lib/i18n';
 import { CandidateStatus, TrackRecommendation, UserSession } from '@/types';
 
+const SSR_VISITOR_SESSION: UserSession = {
+  id: 'ssr-visitor',
+  role: 'VISITOR',
+  actorStage: 'VISITOR',
+  status: 'ANONYMOUS',
+  isAnonymous: true,
+};
+
 export default function CandidatePage() {
   const { t } = useLanguage();
-  const [session, setSession] = useState<UserSession>(() => authService.getSession());
+  const [session, setSession] = useState<UserSession>(SSR_VISITOR_SESSION);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
-  const [, setStatus] = useState<CandidateStatus>(() => {
-    const initial = authService.getSession();
-    return initial.status || (initial.isAnonymous ? 'ANONYMOUS' : 'AUTHENTICATED');
-  });
+  const [, setStatus] = useState<CandidateStatus>('ANONYMOUS');
   const [selectedTrack, setSelectedTrack] = useState<TrackRecommendation | null>(null);
   const [chatResetKey, setChatResetKey] = useState(0);
   const [videoPlaying, setVideoPlaying] = useState(true);

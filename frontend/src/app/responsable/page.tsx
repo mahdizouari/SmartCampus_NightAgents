@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { Lock, ShieldCheck, ArrowLeft, Sparkles } from 'lucide-react';
@@ -11,11 +11,31 @@ import { authService } from '@/services/auth-service';
 import { chatService } from '@/services/chat-service';
 import { UserSession } from '@/types';
 
+const SSR_VISITOR_SESSION: UserSession = {
+  id: 'ssr-visitor',
+  role: 'VISITOR',
+  actorStage: 'VISITOR',
+  status: 'ANONYMOUS',
+  isAnonymous: true,
+};
+
 export default function ResponsablePage() {
-  const [session, setSession] = useState<UserSession>(() => authService.getSession());
+  const [session, setSession] = useState<UserSession>(SSR_VISITOR_SESSION);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [demoError, setDemoError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve(authService.getSession()).then((stored) => {
+      if (!cancelled) {
+        setSession(stored);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const isAuthorizedResponsable = Boolean(
     session && !session.isAnonymous && session.role === 'RESPONSABLE',
