@@ -42,6 +42,109 @@ git push -u origin <member>/SA-XX-<short-description>
 ```
 Then open a Pull Request into **`dev`** on GitHub and include `Closes #<issue_number>` in the description.
 
+### 2.1 Isolated Hotfixes & PR Reviews with `git worktree`
+
+Use a temporary `git worktree` to hotfix a bug or test/patch a teammate's PR branch **without stashing, switching branches, or losing open files** in your main workspace.
+
+**Scenario A — Fix a bug off `dev` and open a new PR:**
+
+```bash
+# 1. Fetch latest dev from GitHub
+git fetch origin dev
+
+# 2. Create a temporary worktree AND a new branch from origin/dev
+git worktree add -b fix/<short-description> /tmp/wt-hotfix origin/dev
+
+# 3. Move into the worktree, apply your fix, and run tests
+cd /tmp/wt-hotfix
+# ... edit files & test ...
+
+# 4. Stage, commit, and push the new branch
+git status
+git add path/to/file1 path/to/file2
+git commit -m "fix(scope): short description of the fix"
+git push -u origin fix/<short-description>
+
+# 5. Open a PR into dev via GitHub CLI and watch CI
+gh pr create --base dev --head fix/<short-description> \
+  --title "fix(scope): short description" \
+  --body "Fixes ..."
+gh pr checks --watch
+
+# 6. Return to your main repo and clean up the worktree
+cd -
+git worktree remove /tmp/wt-hotfix
+# (optional) delete the local branch once merged:
+git branch -d fix/<short-description>
+```
+
+**Scenario B — Test or push a fix onto a teammate's existing PR branch:**
+
+```bash
+# 1. Fetch the teammate's PR branch
+git fetch origin <teammate>/<branch-name>
+
+# 2. Create a detached worktree at their branch tip (no extra local branch created)
+git worktree add --detach /tmp/wt-teammate origin/<teammate>/<branch-name>
+
+# 3. Jump in, test (or mount /tmp/wt-teammate/backend into Docker), and edit if needed
+cd /tmp/wt-teammate
+# ... edit & test ...
+
+# 4. Commit and push directly to their remote PR branch
+git add path/to/file
+git commit -m "fix(SA-XX): fix edge case from PR review"
+git push origin HEAD:<teammate>/<branch-name>
+
+# 5. Return and remove the temporary worktree
+cd -
+git worktree remove /tmp/wt-teammate
+```
+
+**Test a worktree in Docker (without touching your main repo's containers or cache):**
+
+```bash
+# 1. Offline CI check (matches GitHub Actions: no network, no API keys, no root cache files)
+docker run --rm --network none \
+  -e PYTHONDONTWRITEBYTECODE=1 \
+  -e LLM_PROVIDER=openai_compatible \
+  -e LLM_API_KEY= \
+  -e EMBEDDING_PROVIDER=mock \
+  -v "/tmp/wt-teammate/backend:/app" \
+  -w /app smartcampus_nightagents-backend \
+  sh -c "ruff check --cache-dir /tmp/ruff_cache . && pytest -q -o cache_dir=/tmp/pytest_cache -W ignore::DeprecationWarning"
+
+# 2. Live PostgreSQL 16 + Redis check (reuses DB/Redis URLs from running smartcampus_backend)
+DB_URL=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' smartcampus_backend | grep '^DATABASE_URL=' | cut -d= -f2-)
+RD_URL=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' smartcampus_backend | grep '^REDIS_URL=' | cut -d= -f2-)
+docker run --rm --network smartcampus_nightagents_smartcampus_net \
+  -e PYTHONDONTWRITEBYTECODE=1 \
+  -e DATABASE_URL="$DB_URL" \
+  -e REDIS_URL="$RD_URL" \
+  -e EMBEDDING_PROVIDER=mock \
+  -e LLM_PROVIDER=mock \
+  -e LLM_API_KEY= \
+  -v "/tmp/wt-teammate/backend:/app" \
+  -w /app smartcampus_nightagents-backend \
+  pytest -q -o cache_dir=/tmp/pytest_cache -W ignore::DeprecationWarning tests/test_catalog_agent_tools.py
+
+# 3. Frontend lint & TypeScript check against the worktree
+docker run --rm -v "/tmp/wt-teammate/frontend/src:/app/src:ro" -w /app \
+  smartcampus_nightagents-frontend sh -c "npm run lint && npx tsc --noEmit"
+```
+
+**Worktree management & gotchas:**
+
+```bash
+git worktree list                        # List all active worktrees
+git worktree remove --force /tmp/wt-foo  # Force-remove a dirty worktree
+git worktree prune                       # Clean stale metadata if a worktree folder was deleted manually
+```
+
+> **Gotchas:**
+> - Git will not allow the **same branch** to be checked out in two worktrees at once — always use `-b <new-branch>` (Scenario A) or `--detach` (Scenario B).
+> - Ignored files (`.env`, `node_modules`, `.venv`) are **not** copied into a worktree; pass env vars via `docker run -e ...` or copy `.env` if running locally.
+
 ---
 
 ## 3. Docker — Build, Start & Manage Containers

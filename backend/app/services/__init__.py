@@ -1,7 +1,9 @@
 """Business logic and services package."""
 
 from app.services import (
+    appointment_service,
     chunking_service,
+    eligibility_service,
     embedding_service,
     rag_retrieval_service,
     whisper_service,
@@ -14,8 +16,10 @@ from app.services.redis_service import (
 __all__ = [
     "HotConversationService",
     "GuestSessionService",
+    "appointment_service",
     "whisper_service",
     "chunking_service",
+    "eligibility_service",
     "embedding_service",
     "rag_retrieval_service",
 ]

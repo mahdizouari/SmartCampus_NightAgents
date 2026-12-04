@@ -56,7 +56,6 @@ from app.models.users import CandidateProfile, OutboxEvent
 from app.schemas.agent import (
     FORBIDDEN_AGENT_STATUSES,
     OUTBOX_EVENT_BY_STATUS,
-    RESERVED_CATALOG_TOOL_NAMES,
     ActionGuardDecision,
     ActionGuardProtocol,
     AgentToolSpec,
@@ -85,6 +84,11 @@ from app.services.arabizi_normalizer import normalize_arabizi_to_french
 from app.services.guardrail_service import (
     check_input_guardrail,
     check_output_guardrail,
+)
+from app.services.subagent_configs import DEFAULT_SUBAGENT_CONFIGS as DEFAULT_SUBAGENT_CONFIGS
+from app.services.subagent_configs import (
+    build_default_subagent_configs,
+    format_subagent_prompt,
 )
 
 logger = logging.getLogger(__name__)
@@ -160,147 +164,6 @@ SubAgentHandler = Callable[
     [VisionAgentState, ToolExecutionContext, SubAgentConfig],
     Awaitable[dict[str, Any]],
 ]
-
-
-# ---------------------------------------------------------------------------
-# Default Sub-Agent Configuration Registry (baseline seam for SA-75 / Melek)
-# ---------------------------------------------------------------------------
-
-
-def build_default_subagent_configs() -> dict[VisionSubAgent, SubAgentConfig]:
-    """Return canonical SC V3 §5 configurations for all 6 VISION sub-agents."""
-    return {
-        "1.1_Listener": SubAgentConfig(
-            sub_agent="1.1_Listener",
-            component_type="LLM",
-            description="Multilingual voice/text NLU, Arabizi normalization, intent detection.",
-            role_prompt_addon=(
-                "[SOUS-AGENT ACTIF : 1.1_Listener] Accueille le visiteur ou candidat "
-                "(lycéen, étudiant ou parent/proche) dans son registre exact "
-                "(FR / Fusha / Derja / Arabizi), clarifie toute demande ambiguë sans jamais "
-                "deviner, et rappelle la gouvernance HITL ou la règle Give-or-Keep si demandé."
-            ),
-            allowed_tools=(),
-            requires_auth=False,
-            temperature=0.2,
-            max_tokens=512,
-            output_constraints=(
-                "Match visitor/candidate dialect/language register",
-                "Request French reformulation when comprehension confidence < 0.45",
-            ),
-        ),
-        "1.2_Librarian": SubAgentConfig(
-            sub_agent="1.2_Librarian",
-            component_type="LLM+RAG",
-            description="Official IIT/ISB/ISA corpus Q&A with mandatory source citations.",
-            role_prompt_addon=(
-                "[SOUS-AGENT ACTIF : 1.2_Librarian] Réponds exclusivement à partir des extraits "
-                "officiels RAG et des données du catalogue PostgreSQL NAU. Cite systématiquement "
-                "les documents sources et refuse explicitement si aucune source n'est disponible."
-            ),
-            allowed_tools=(
-                "rag_hybrid_search_tool",
-                *RESERVED_CATALOG_TOOL_NAMES,
-            ),
-            requires_auth=False,
-            temperature=0.1,
-            max_tokens=1024,
-            output_constraints=(
-                "Cite official source document for every academic fact",
-                "Never invent tuition fees, deadlines, thresholds, or non-existent programs",
-                "Available at every pipeline step",
-            ),
-        ),
-        "1.3_Gatekeeper": SubAgentConfig(
-            sub_agent="1.3_Gatekeeper",
-            component_type="LLM+rules",
-            description="Declared profile extraction + deterministic YAML/DB eligibility rules.",
-            role_prompt_addon=(
-                "[SOUS-AGENT ACTIF : 1.3_Gatekeeper] Collecte les faits académiques déclarés "
-                "(diplôme, section Bac, moyenne, spécialité) et explique l'éligibilité ou les "
-                "passerelles selon les règles officielles. Signale tout cas limite comme "
-                "'à confirmer par le Responsable NAU'."
-            ),
-            allowed_tools=(
-                "evaluate_eligibility_tool",
-                "get_program_prerequisites_and_fees_tool",
-            ),
-            requires_auth=False,
-            temperature=0.1,
-            max_tokens=768,
-            output_constraints=(
-                "Deterministic rules decide eligibility; LLM explains only",
-                "Flag borderline equivalences for NAU Responsable confirmation",
-            ),
-        ),
-        "1.4_Reader": SubAgentConfig(
-            sub_agent="1.4_Reader",
-            component_type="VLM",
-            description="Authenticated relevé de notes VLM extraction + confidence cross-check.",
-            role_prompt_addon=(
-                "[SOUS-AGENT ACTIF : 1.4_Reader] Accompagne le candidat authentifié dans la "
-                "vérification des notes extraites de son relevé officiel. Signale tout champ "
-                "sous le seuil de confiance ou tout écart de moyenne pour confirmation explicite."
-            ),
-            allowed_tools=("get_transcript_extraction_status_tool",),
-            requires_auth=True,
-            temperature=0.0,
-            max_tokens=768,
-            output_constraints=(
-                "Requires authentication (Give or Keep rule)",
-                "Flag low-confidence fields (< 0.85) or discrepancies (> 0.25) for confirmation",
-            ),
-        ),
-        "1.5_Advisor": SubAgentConfig(
-            sub_agent="1.5_Advisor",
-            component_type="code+LLM",
-            description="Compatibility scoring (code) + explained 2-3 track shortlist.",
-            role_prompt_addon=(
-                "[SOUS-AGENT ACTIF : 1.5_Advisor] Présente 2 à 3 parcours IIT / ISB / ISA côte "
-                "à côte avec la décomposition transparente du score de compatibilité (critères "
-                "académiques et intérêts déclarés uniquement, sans biais) et sources officielles."
-            ),
-            allowed_tools=(
-                "compute_compatibility_score_tool",
-                *RESERVED_CATALOG_TOOL_NAMES,
-            ),
-            requires_auth=False,
-            temperature=0.2,
-            max_tokens=1024,
-            output_constraints=(
-                "Explain 2-3 recommended tracks with transparent score breakdown",
-                "Use academic and stated-interest features only",
-            ),
-        ),
-        "1.6_Registrar": SubAgentConfig(
-            sub_agent="1.6_Registrar",
-            component_type="LLM",
-            description="Authenticated pre-inscription pre-fill, vetted QCM, 1-page brief, outbox.",
-            role_prompt_addon=(
-                "[SOUS-AGENT ACTIF : 1.6_Registrar] Guide le candidat authentifié pour le dépôt "
-                "du relevé, le consentement INPDP (Loi 2004-63), la préinscription, le QCM et la "
-                "préparation d'entretien. Ne promets jamais l'admission : seul le Responsable NAU "
-                "humain décide."
-            ),
-            allowed_tools=(
-                "prefill_preinscription_tool",
-                "submit_preinscription_tool",
-                "start_qcm_session_tool",
-                "list_available_slots_tool",
-            ),
-            requires_auth=True,
-            temperature=0.1,
-            max_tokens=1024,
-            output_constraints=(
-                "Requires authentication (Give or Keep rule) and INPDP consent before submit",
-                "Emit core.outbox event on PREINSCRIBED / QCM_DONE; never call JARVIS directly",
-                "Never admit, waitlist, reject, or promise admission",
-            ),
-        ),
-    }
-
-
-DEFAULT_SUBAGENT_CONFIGS: dict[VisionSubAgent, SubAgentConfig] = build_default_subagent_configs()
 
 
 # ---------------------------------------------------------------------------
@@ -1316,7 +1179,7 @@ class VisionSupervisor:
             history_turns=state.get("recent_turns"),
             rolling_summary=state.get("rolling_summary"),
             declared_facts=state.get("declared_facts"),
-            sub_agent_addon=sub_cfg.role_prompt_addon,
+            sub_agent_addon=format_subagent_prompt(sub_cfg),
         )
 
         active_settings = llm_mod.settings

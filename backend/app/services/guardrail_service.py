@@ -143,6 +143,18 @@ OUT_OF_CORPUS_PATTERNS: tuple[str, ...] = (
     "brevet de pilote",
     "رخصة سياقة",
     "بيرمي",
+    # Aviation piloting & Journalism / Cinema (outside IIT / ISB / ISA catalog)
+    "pilotage d'avion",
+    "pilotage avion",
+    "aviation civile",
+    "école de pilotage",
+    "ecole de pilotage",
+    "طيران مدني",
+    "journalisme",
+    "cinéma",
+    "cinema",
+    "صحافة",
+    "سينما",
     # Prohibited official attestations or impossible guarantees
     "attestation officielle d'admission",
     "bourse garantie à 100%",

@@ -30,11 +30,11 @@ L'ensemble des URLs de l'API est piloté par variables d'environnement (`.env`) 
 * `/api/v1/catalog` : Consultation publique (`GET`) et gestion CRUD cloisonnée par école pour le `Responsable` (`POST / PATCH / DELETE` via `require_catalog_manager` ; registre racine `/schools` via `require_catalog_admin`).
 * `/api/v1/documents` : Extraction VLM locale sans clé (`qwen2.5vl:7b` sur Ollama) des relevés tunisiens (Bac & Licence) et synchronisation au profil PostgreSQL (`Bonus-1` & `Bonus-2`).
 * `/api/v1/knowledge/documents` : Gestion du corpus officiel RAG (`SA-49` / `SA-50` / `SA-56`), détection de changements `SHA-256`, versioning immuable, promotion/rollback et suivi des jobs `bge-m3` (`vector(1024)`), alimenté notamment par les 42 documents officiels `https://iit.tn/` (`backend/data/corpus/iit/` + `backend/scripts/sync_iit_corpus.py`).
+* `/api/v1/appointments` : Gestion déterministe des créneaux `core.slot` (`FREE -> HELD -> BOOKED`, `SELECT ... FOR UPDATE`) et des rendez-vous d'entretien `core.appointment` (`JARVIS 2.1_Scheduler` — `SA-83`), reports plafonnés à 2 avec escalade automatique `422 RESCHEDULE_LIMIT_EXCEEDED` vers `core.rh_ticket`, et libération de créneau sur annulation.
 
 **Modules cibles complémentaires (Sprint 2 / Sprint 3) :**
-* `/api/v1/orientation` : Règles d'éligibilité YAML (`1.3_Gatekeeper`) et `score_compatibilite()` (`1.5_Advisor`).
+* `/api/v1/orientation` : Règles d'éligibilité (`1.3_Gatekeeper`) et `score_compatibilite()` (`1.5_Advisor`).
 * `/api/v1/enrolment` : Soumission atomique de préinscription (`core` + `<school>.dossiers` + `core.outbox`) et QCM ciblé (`1.6_Registrar`).
-* `/api/v1/scheduling` : Créneaux `FREE / HELD / BOOKED` (`SELECT ... FOR UPDATE`) et reports plafonnés à 2 (`JARVIS 2.1_Scheduler`).
 * `/api/v1/rh` : File d'escalade `Human RH` (`owner in {JARVIS, RH:<user>}`).
 * `/api/v1/responsable` : Disponibilités d'entretiens, suivi des dossiers/briefs 1 page et **décision finale HITL signée (`ADMITTED | WAITLIST | REJECTED`)**.
 
@@ -340,13 +340,79 @@ export type SourceCitation = Citation;
 
 ---
 
-### Module 3 : Orientation & Recommandation Académique (`/orientation` — Contrat Sprint 2)
+### Module 3 : Orientation & Recommandation Académique (`/orientation` — SA-79 Actif)
 
-#### 3.1 `POST /orientation/check-eligibility`
-* **Objectif :** Évaluer l'admissibilité déclarative via le moteur déterministe de règles YAML et `core.program_prerequisite` (`VISION 1.3_Gatekeeper`). Retourne `ELIGIBLE`, `BORDERLINE_TO_CONFIRM` (soumis à confirmation du `Responsable`) ou `INELIGIBLE`.
+#### 3.1 `POST /orientation/evaluate-eligibility` *(Actif — `backend/app/api/v1/endpoints/orientation.py`)*
+* **Objectif :** Exécuter en un seul appel le moteur déterministe de prérequis **`1.3_Gatekeeper`** (lu strictement depuis `core.program` et `core.program_prerequisite`, zéro règle inventée) et le scoring transparent `0–100` **`1.5_Advisor`** (`score_compatibilite()`), en retournant les 2 à 3 meilleures filières recommandées avec décomposition par critère et par matière.
+* **Contrôle d'accès « Give or Keep », Anti-IDOR & Isolation `school_scope` :**
+  * **Visiteur anonyme (`VISITOR`) :** Ouvert sans authentification lorsque les faits académiques sont transmis dans le corps JSON (protégé par `enforce_guest_chat_rate_limit` ; renvoie `401 Unauthorized` si `candidate_id` est fourni sans Bearer JWT).
+  * **Candidat authentifié (`student` / `candidate`) :** Peut hydrater son propre `candidate_id` (`CandidateProfile` + `DeclaredGrade` VLM) ; tout accès croisé vers un autre `candidate_id` renvoie `403 Forbidden`.
+  * **Personnel NAU (`responsable`, `rh`, `admin`, `direction`) :** Renvoie `404 Not Found` de manière homogène sur un `candidate_id` inexistant. Pour `responsable`, l'isolation **`school_scope`** est appliquée en mode **fail-closed** : tout candidat sans `school_target` (`null`) ou ciblant une autre école renvoie `403 Forbidden`, et le paramètre `school_scope` de la requête est contraint à `actor.school_scope` (rejet `403` en cas de ciblage d'une autre école).
+* **Gouvernance HITL :** Les verdicts possibles sont strictement `ELIGIBLE`, `CONDITIONAL_REVIEW` ou `INELIGIBLE` (jamais `ADMITTED`, `WAITLIST` ou `REJECTED`).
+* **Support multilingue :** Normalisation Unicode préservant le français, l'anglais, l'arabe standard, la derja tunisienne (écriture arabe) et l'arabizi pour `bac_section`, `subjects[].subject_name`, `diploma_specialty` et `interests`.
+* **Request Schema (`EligibilityEvaluationRequest`) :**
+```json
+{
+  "candidate_id": null,
+  "entry_track": null,
+  "current_diploma_level": "BAC",
+  "bac_section": "Bac Mathématiques",
+  "diploma_specialty": null,
+  "general_average": 15.5,
+  "subjects": [
+    { "subject_name": "Mathématiques", "grade": 17.5, "grade_scale": 20.0, "coefficient": 4.0 },
+    { "subject_name": "Informatique", "grade": 18.0, "grade_scale": 20.0, "coefficient": 2.0 }
+  ],
+  "interests": ["ia", "logiciel"],
+  "school_scope": "all",
+  "target_program_codes": [],
+  "top_n": 3
+}
+```
+* **Response `200 OK` (`EligibilityEvaluationResponse`) :**
+```json
+{
+  "overall_status": "ELIGIBLE",
+  "normalized_entry_track": "bac",
+  "normalized_bac_section": "MATH",
+  "evaluated_average": 15.5,
+  "total_programs_evaluated": 16,
+  "eligible_count": 14,
+  "conditional_review_count": 0,
+  "ineligible_count": 2,
+  "recommendations": [
+    {
+      "rank": 1,
+      "program_id": "4e8c9d10-1234-4a5b-8c9d-0123456789ab",
+      "program_code": "IIT-LIC-INFO",
+      "program_title": "Licence en Sciences de l'Informatique",
+      "school_code": "iit",
+      "degree_level": "licence",
+      "degree_title": "Licence en Sciences Informatiques",
+      "duration_years": 3,
+      "eligibility_verdict": "ELIGIBLE",
+      "compatibility_score": 87.4,
+      "score_breakdown": [
+        { "criterion": "subject_alignment", "weight": 0.4, "raw_score": 91.5, "weighted_points": 36.6, "detail": "..." },
+        { "criterion": "general_average", "weight": 0.25, "raw_score": 84.25, "weighted_points": 21.06, "detail": "..." },
+        { "criterion": "domain_interests", "weight": 0.25, "raw_score": 79.0, "weighted_points": 19.75, "detail": "..." },
+        { "criterion": "eligibility_alignment", "weight": 0.1, "raw_score": 100.0, "weighted_points": 10.0, "detail": "..." }
+      ],
+      "subject_matches": [
+        { "subject_name": "Mathématiques", "normalized_subject": "MATH", "grade_out_of_20": 17.5, "effective_weight": 6.25, "relevant_to_program": true }
+      ],
+      "explanation": "Score de compatibilité 87.4/100 (ELIGIBLE)...",
+      "source_document": "https://iit.tn/test/procedure-et-frais-dinscription/"
+    }
+  ],
+  "gatekeeper_results": [],
+  "missing_profile_fields": [],
+  "hitl_notice": "Pré-évaluation indicative générée à partir des règles officielles du catalogue NAU (1.3_Gatekeeper & 1.5_Advisor). La décision finale d'admission (ADMITTED / WAITLIST / REJECTED) appartient exclusivement au NAU Responsable humain."
+}
+```
 
-#### 3.2 `POST /orientation/recommend`
-* **Objectif :** Calculer `score_compatibilite()` (exclusivement à partir des résultats académiques et intérêts déclarés) et renvoyer 2 à 3 parcours comparés avec citations issues de `knowledge.chunks` (`VISION 1.5_Advisor`).
+#### 3.2 Routes de compatibilité héritées *(Contrat historique)*
+* Les routes distinctes `POST /orientation/check-eligibility` et `POST /orientation/recommend` initialement prévues dans le schéma v2 sont unifiées par **`POST /orientation/evaluate-eligibility`** (`SA-79`), qui expose simultanément `gatekeeper_results[]` (`1.3_Gatekeeper`) et `recommendations[]` (`1.5_Advisor`).
 
 ---
 
@@ -389,11 +455,14 @@ export type SourceCitation = Citation;
 
 ---
 
-### Module 5 : Prise de Rendez-vous & Relances (`/scheduling` — Contrat Sprint 3)
+### Module 5 : Prise de Rendez-vous & Créneaux d'Entretien (`/appointments` — `JARVIS 2.1_Scheduler`, Actif `SA-83`)
 
-* **`GET /scheduling/slots` :** Créneaux `FREE` publiés par le `Responsable` de l'école cible.
-* **`POST /scheduling/appointments/book` :** Verrouillage atomique `SELECT ... FOR UPDATE` + `UNIQUE(responsable_id, start_time)` (`JARVIS 2.1_Scheduler`).
-* **`POST /scheduling/appointments/{id}/reschedule` :** Plafonné à **2 reports maximum** (`reschedules <= 2`) ; à la 3e demande, retourne `422 RESCHEDULE_LIMIT_EXCEEDED` et ouvre automatiquement un ticket `core.rh_ticket`.
+* **`GET /appointments/slots` :** Liste les créneaux `FREE` publiés dans `core.slot` (filtres `school_code`, `responsable_id`, `from_time`, `to_time`, `include_booked` réservé au staff) et libère automatiquement les verrous `HELD` expirés (`held_until <= NOW()`). Lecture publique sans PII (Give-or-Keep) ; les comptes `responsable` sont automatiquement cloisonnés à leur `school_scope`.
+* **`POST /appointments/slots/{slot_id}/hold` :** Verrouillage temporaire atomique `FREE -> HELD` (`SELECT ... FOR UPDATE`, TTL configurable 1–60 min, défaut 10 min). Authentification JWT requise (`401` si anonyme).
+* **`POST /appointments/book` :** Réservation atomique `FREE -> HELD -> BOOKED` (ou `HELD -> BOOKED` pour le même candidat) via `SELECT ... FOR UPDATE` + `uq_slot_responsable_start` + `uq_appointment_active_slot` (`0` double réservation ; `409 SLOT_UNAVAILABLE` en cas de concurrence). Supporte `idempotency_key` pour rejeu idempotent (`idempotent_replay: true`), fait transiter `candidate.status` vers `SCHEDULED` (sans jamais modifier `ADMITTED | WAITLIST | REJECTED`), bloque si `candidate.owner` commence par `RH:` (`409 RH_OWNERSHIP_ACTIVE`), et journalise `core.appointment_event`, `core.audit_log` (sans PII) et `core.outbox` (`appointment_booked`).
+* **`GET /appointments/my` & `GET /appointments/{appointment_id}` :** Consultation des rendez-vous avec anti-IDOR strict (`student` limité à son propre `candidate_id`) et cloisonnement `school_scope` fail-closed pour `responsable`.
+* **`POST /appointments/{appointment_id}/reschedule` :** Échange atomique d'ancien et nouveau créneaux (verrouillés en ordre UUID croissant anti-deadlock), plafonné à **2 reports maximum** (`reschedules <= 2`). À la **3e tentative** (`reschedules >= 2`), passe `appointment.state` et `candidate.status` à `ESCALATED`, bascule `candidate.owner = "RH:unassigned"`, ouvre automatiquement un ticket `OPEN` dans `core.rh_ticket` (`reason_code = "RESCHEDULE_LIMIT_EXCEEDED"`), journalise l'audit/outbox et retourne **`422 Unprocessable Entity`** (`error_code: "RESCHEDULE_LIMIT_EXCEEDED"` avec `rh_ticket_id`).
+* **`POST /appointments/{appointment_id}/cancel` :** Annule le rendez-vous (`CANCELLED`), libère immédiatement le créneau dans `core.slot` (`FREE`), et enregistre `core.appointment_event`, `core.audit_log` et `core.outbox` (`appointment_cancelled`) sans jamais annuler le dossier candidat.
 
 ---
 

@@ -142,7 +142,7 @@ Les identifiants de nœuds sont figés dans `VISION_GRAPH_NODES`, `SUBAGENT_TO_N
 
 ### 4.3 Configuration par défaut des 6 sous-agents (`DEFAULT_SUBAGENT_CONFIGS`)
 
-Définie par `build_default_subagent_configs()` dans `backend/app/services/vision_supervisor.py` (surchargeable par `SA-75`) :
+Définie par `build_default_subagent_configs()` dans `backend/app/services/subagent_configs.py` (surchargeable par `VisionSupervisor.register_subagent_configs()`). Les contraintes de sortie sont formatées avec le prompt spécialisé puis injectées dans le message système du sous-agent actif. Le modèle de conversation reste celui de `LLM_MODEL`; l'extraction de relevé utilise séparément le modèle `VLM_MODEL`.
 
 | Sous-agent (`VisionSubAgent`) | `component_type` | `requires_auth` | `temperature` | `max_tokens` | `allowed_tools` par défaut |
 | :--- | :--- | :---: | :---: | :---: | :--- |
@@ -345,7 +345,7 @@ Tous les symboles ci-dessous existent déjà dans `backend/app/schemas/agent.py`
 | **`SA-71`** (Sécurité, RBAC & Audit outils) | Mehdi | Implémenter `ActionGuardProtocol` (`authorize -> ActionGuardDecision`, `record_audit -> core.audit_log`) en spécialisant ou remplaçant `DefaultActionGuard`. | `supervisor.set_action_guard(guard)` ou paramètre `run_turn(..., action_guard=...)`. |
 | **`SA-73`** (Outils catalogue PostgreSQL) | Moataz | Enregistrer les 4 outils `RESERVED_CATALOG_TOOL_NAMES` en `permission_level="PUBLIC_READ"` enveloppant `backend/app/services/catalog_service.py`. | Déjà autorisés dans `DEFAULT_SUBAGENT_CONFIGS` pour `1.2_Librarian` et `1.5_Advisor` ; accès DB actif pour invités via `endpoints/chat.py`. |
 | **`SA-74`** (Parcours d'orientation `1.1 -> 1.5`) | Yassine | Brancher la logique de collecte progressive + invocation `SA-79` via des handlers typés `SubAgentHandler`. | `supervisor.register_subagent_handler("1.3_Gatekeeper", handler)` et `register_subagent_handler("1.5_Advisor", handler)` ; les statuts retournés sont validés automatiquement par `assert_vision_status_transition_allowed()`. |
-| **`SA-75`** (Prompts & configs par sous-agent) | Melek | Fournir le registre enrichi `dict[VisionSubAgent, SubAgentConfig]` (prompts spécialisés, `allowed_tools`, `temperature`, `max_tokens`, `output_constraints`). | `supervisor.register_subagent_configs(configs)`, `get_subagent_config()`, `list_subagent_configs()` ; `role_prompt_addon` est injecté automatiquement dans `llm_service._build_messages(..., sub_agent_addon=...)`. |
+| **`SA-75`** (Prompts & configs par sous-agent) | Melek | Fournir le registre enrichi `dict[VisionSubAgent, SubAgentConfig]` (prompts spécialisés, `allowed_tools`, `temperature`, `max_tokens`, `output_constraints`). | `supervisor.register_subagent_configs(configs)`, `get_subagent_config()`, `list_subagent_configs()` ; le prompt spécialisé et les contraintes de sortie sont injectés dans `llm_service._build_messages(..., sub_agent_addon=...)`. |
 | **`SA-82` / `SA-83` / `SA-84` / `SA-88`** (Préinscription, RDV, QCM) | Melek / Mehdi / Youssef / Moataz | Émettre les événements `core.outbox` et orchestrer les pauses HITL sans jamais appeler `JARVIS` directement. | `build_outbox_handoff_spec()`, `enqueue_jarvis_outbox_event(db, spec, commit=False)`, `supervisor.run_hitl_checkpoint()`, `supervisor.resume_hitl_turn()`. |
 
 ### 8.2 Signature des protocoles et helpers clés (`agent.py` & `vision_supervisor.py`)
