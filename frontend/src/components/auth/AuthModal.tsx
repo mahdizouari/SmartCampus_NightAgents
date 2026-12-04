@@ -1,9 +1,23 @@
 'use client';
 
-import React, { useState } from 'react';
-import { X, Mail, KeyRound, ArrowRight, ShieldCheck, CheckCircle2, User } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import Image from 'next/image';
+import {
+  X,
+  Mail,
+  ArrowRight,
+  CheckCircle2,
+  User,
+  Sparkles,
+  FileCheck2,
+  CalendarCheck2,
+  ShieldCheck,
+  ArrowLeft,
+} from 'lucide-react';
 import { formatErrorMessage } from '@/lib/api-error';
 import { authService } from '@/services/auth-service';
+import { useLanguage } from '@/lib/i18n';
+import { VisionMascot } from '@/components/chat/VisionMascot';
 import { UserSession } from '@/types';
 
 interface AuthModalProps {
@@ -12,26 +26,69 @@ interface AuthModalProps {
   onSuccess: (session: UserSession) => void;
 }
 
+const OTP_LENGTH = 6;
+
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess }) => {
+  const { t, dir } = useLanguage();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [code, setCode] = useState('');
+  const [otpDigits, setOtpDigits] = useState<string[]>(Array(OTP_LENGTH).fill(''));
   const [acceptConsent, setAcceptConsent] = useState(true);
   const [step, setStep] = useState<'EMAIL' | 'OTP'>('EMAIL');
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   if (!isOpen) return null;
+
+  const code = otpDigits.join('');
+
+  const fillOtpFromString = (raw: string) => {
+    const clean = raw.replace(/\D/g, '').slice(0, OTP_LENGTH);
+    const next = Array(OTP_LENGTH).fill('');
+    for (let i = 0; i < clean.length; i += 1) {
+      next[i] = clean[i];
+    }
+    setOtpDigits(next);
+    const focusIdx = Math.min(clean.length, OTP_LENGTH - 1);
+    window.requestAnimationFrame(() => otpRefs.current[focusIdx]?.focus());
+  };
+
+  const handleOtpDigitChange = (index: number, value: string) => {
+    const clean = value.replace(/\D/g, '');
+    if (clean.length > 1) {
+      fillOtpFromString(clean);
+      return;
+    }
+    const next = [...otpDigits];
+    next[index] = clean;
+    setOtpDigits(next);
+    if (clean && index < OTP_LENGTH - 1) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    }
+    if (e.key === 'ArrowLeft' && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    }
+    if (e.key === 'ArrowRight' && index < OTP_LENGTH - 1) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
 
   const handleRequestOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email || !email.includes('@')) {
-      setErrorMsg('Veuillez saisir une adresse email valide.');
+      setErrorMsg(t.invalidEmail);
       return;
     }
     if (!acceptConsent) {
-      setErrorMsg('Veuillez accepter le consentement INPDP (Loi n° 2004-63) pour devenir Candidat.');
+      setErrorMsg(t.acceptConsentErr);
       return;
     }
     setLoading(true);
@@ -39,11 +96,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
     setErrorMsg(null);
     try {
       const res = await authService.requestEmailOtp(email);
-      setFeedback(res.message);
-      if (res.devOtpCode) {
-        setCode(res.devOtpCode);
-      }
+      setFeedback(t.codeSentFeedback(email, res.devOtpCode));
       setStep('OTP');
+      if (res.devOtpCode) {
+        fillOtpFromString(res.devOtpCode);
+      } else {
+        setOtpDigits(Array(OTP_LENGTH).fill(''));
+        window.requestAnimationFrame(() => otpRefs.current[0]?.focus());
+      }
     } catch (err: unknown) {
       setErrorMsg(formatErrorMessage(err));
     } finally {
@@ -53,8 +113,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!code || code.trim().length !== 6) {
-      setErrorMsg('Veuillez saisir le code à 6 chiffres reçu.');
+    if (code.trim().length !== OTP_LENGTH) {
+      setErrorMsg(t.invalidOtpErr);
       return;
     }
     setLoading(true);
@@ -73,184 +133,280 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
     }
   };
 
-  const handleResponsableDemoLogin = async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    setFeedback(null);
-    try {
-      const session = await authService.loginAsResponsableDemo('IIT');
-      onSuccess(session);
-      onClose();
-    } catch (err: unknown) {
-      setErrorMsg(formatErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/35 backdrop-blur-xs">
-      <div className="bg-white rounded-3xl shadow-2xl shadow-slate-900/10 border border-slate-200/90 w-full max-w-md overflow-hidden relative animate-modal-enter">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 bg-gradient-to-b from-slate-50/70 to-white">
-          <div>
-            <h3 className="font-bold text-[#0F172A] text-lg">Espace Candidat NAU</h3>
-            <p className="text-xs text-slate-600 font-medium mt-0.5">
-              Connexion sécurisée par OTP · Historique préservé
-            </p>
+    <div
+      dir={dir}
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#0F2A5F]/45 backdrop-blur-md"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="bg-white rounded-3xl shadow-2xl shadow-[#0F2A5F]/25 border border-white/80 w-full max-w-3xl overflow-hidden relative animate-modal-enter grid grid-cols-1 md:grid-cols-12">
+        {/* Left IIT Campus Brand Panel */}
+        <div className="hidden md:flex md:col-span-5 relative flex-col justify-between p-6 text-white overflow-hidden">
+          <Image
+            src="/images/nau-real-campus.webp"
+            alt="Campus NAU — IIT & ISB Sfax"
+            fill
+            sizes="360px"
+            className="object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#163F82]/92 via-[#1B4D9B]/88 to-[#0F2A5F]/95" />
+
+          {/* Top Logo */}
+          <div className="relative z-10 flex items-center justify-between">
+            <Image
+              src="/images/logo-iit-blanc.png"
+              alt="IIT — Institut International de Technologie Sfax"
+              width={210}
+              height={54}
+              style={{ width: 'auto', height: '54px' }}
+              className="object-contain drop-shadow-xs"
+            />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fermer"
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
 
-        {/* Informative Banner (Give-or-Keep) */}
-        <div className="bg-blue-50/70 p-3.5 mx-6 mt-4 rounded-2xl border border-blue-200/70 flex items-start gap-2.5">
-          <CheckCircle2 className="w-4 h-4 text-[#1D4ED8] mt-0.5 flex-shrink-0" />
-          <p className="text-xs text-[#0F2A5F] leading-relaxed font-medium">
-            Votre conversation d’orientation actuelle reste conservée et associée automatiquement à
-            votre dossier pour déposer votre relevé de notes.
-          </p>
-        </div>
-
-        {/* Content */}
-        <div className="p-6">
-          {step === 'EMAIL' ? (
-            <form onSubmit={handleRequestOtp} className="space-y-4">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-1.5">
-                  Nom complet (optionnel)
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                  <input
-                    type="text"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Ex. : Amine Ben Salah"
-                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-blue-500/10 focus:border-[#1D4ED8] transition-all text-[#0F172A]"
-                  />
-                </div>
+          {/* Center Mascot + Value Proposition */}
+          <div className="relative z-10 space-y-4 my-auto py-4">
+            <div className="flex items-center gap-3">
+              <div className="rounded-full bg-white/15 p-1 backdrop-blur-sm border border-white/25">
+                <VisionMascot state={step === 'OTP' ? 'celebrating' : 'idle'} size="md" />
               </div>
-
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-1.5">
-                  Adresse email
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="prenom.nom@candidat.tn"
-                    required
-                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-blue-500/10 focus:border-[#1D4ED8] transition-all text-[#0F172A]"
-                  />
-                </div>
-              </div>
-
-              <label className="flex items-start gap-2.5 p-3 bg-slate-50/80 border border-slate-200/80 rounded-xl cursor-pointer hover:border-slate-300 transition-colors">
-                <input
-                  type="checkbox"
-                  checked={acceptConsent}
-                  onChange={(e) => setAcceptConsent(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-300 text-[#0F2A5F] focus:ring-[#1D4ED8]"
-                />
-                <span className="text-[11px] text-slate-600 leading-snug">
-                  Consentement <strong>INPDP (Loi n° 2004-63)</strong> : j’autorise le traitement
-                  de ma session d’orientation et l’analyse de mon relevé pour ma candidature NAU.
-                </span>
-              </label>
-
-              {errorMsg && (
-                <div className="text-xs text-red-700 bg-red-50 border border-red-200 p-3 rounded-xl">
-                  {errorMsg}
-                </div>
-              )}
-              {feedback && (
-                <div className="text-xs text-[#1D4ED8] bg-blue-50 p-3 rounded-xl">{feedback}</div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#0F2A5F] hover:bg-[#173B80] text-white rounded-xl text-sm font-semibold shadow-sm transition-all disabled:opacity-50"
-              >
-                <span>{loading ? 'Envoi en cours…' : 'Recevoir mon code (OTP)'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleVerifyOtp} className="space-y-4">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-1.5">
-                  Code à 6 chiffres
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                  <input
-                    type="text"
-                    maxLength={6}
-                    value={code}
-                    onChange={(e) => setCode(e.target.value)}
-                    placeholder="123456"
-                    required
-                    className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-base tracking-[0.28em] font-mono text-center focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-blue-500/10 focus:border-[#1D4ED8] transition-all text-[#0F172A] font-bold"
-                  />
-                </div>
-                <p className="text-[11px] text-slate-600 mt-1.5 font-medium">
-                  Code envoyé à <strong>{email}</strong>
+                <h4 className="font-extrabold text-lg leading-tight tracking-tight">
+                  {t.authHeroTitle}
+                </h4>
+                <p className="text-xs text-blue-100/90 mt-1 leading-relaxed">
+                  {t.authHeroSubtitle}
                 </p>
               </div>
+            </div>
 
-              {feedback && (
-                <div className="text-xs text-[#1D4ED8] bg-blue-50 p-3 rounded-xl">{feedback}</div>
-              )}
-              {errorMsg && (
-                <div className="text-xs text-red-700 bg-red-50 border border-red-200 p-3 rounded-xl">
-                  {errorMsg}
-                </div>
-              )}
+            <div className="space-y-2.5 pt-2">
+              <div className="flex items-start gap-2.5 text-xs text-white/95 bg-white/10 backdrop-blur-xs border border-white/15 rounded-xl px-3 py-2">
+                <Sparkles className="w-4 h-4 text-[#E5AD06] flex-shrink-0 mt-0.5" />
+                <span>{t.authBenefit1}</span>
+              </div>
+              <div className="flex items-start gap-2.5 text-xs text-white/95 bg-white/10 backdrop-blur-xs border border-white/15 rounded-xl px-3 py-2">
+                <FileCheck2 className="w-4 h-4 text-[#E5AD06] flex-shrink-0 mt-0.5" />
+                <span>{t.authBenefit2}</span>
+              </div>
+              <div className="flex items-start gap-2.5 text-xs text-white/95 bg-white/10 backdrop-blur-xs border border-white/15 rounded-xl px-3 py-2">
+                <CalendarCheck2 className="w-4 h-4 text-[#E5AD06] flex-shrink-0 mt-0.5" />
+                <span>{t.authBenefit3}</span>
+              </div>
+            </div>
+          </div>
 
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 bg-[#0F2A5F] hover:bg-[#173B80] text-white rounded-xl text-sm font-semibold shadow-sm transition-all disabled:opacity-50"
-              >
-                <span>{loading ? 'Activation…' : 'Activer mon espace Candidat'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+          {/* Bottom Trust Tag */}
+          <div className="relative z-10 flex items-center gap-2 text-[11px] text-blue-100/85 pt-2 border-t border-white/15">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#E5AD06] flex-shrink-0" />
+            <span>North American Private University · Sfax</span>
+          </div>
+        </div>
 
+        {/* Right Interactive Auth Panel */}
+        <div className="md:col-span-7 flex flex-col justify-between bg-white">
+          {/* Header + Stepper */}
+          <div className="px-6 pt-6 pb-4 border-b border-slate-100">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-extrabold text-[#163F82] text-xl tracking-tight">
+                  {t.authTitle}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">{t.authSubtitle}</p>
+              </div>
               <button
                 type="button"
-                onClick={() => {
-                  setStep('EMAIL');
-                  setErrorMsg(null);
-                }}
-                className="w-full text-center text-xs text-slate-500 hover:text-[#0F172A]"
+                onClick={onClose}
+                aria-label={t.cancel}
+                className="p-2 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
               >
-                Modifier l’adresse email
+                <X className="w-5 h-5" />
               </button>
-            </form>
-          )}
+            </div>
 
-          {/* Quick Responsable Demo Login shortcut */}
-          <div className="mt-5 pt-4 border-t border-slate-100">
-            <button
-              onClick={() => void handleResponsableDemoLogin()}
-              disabled={loading}
-              type="button"
-              className="w-full flex items-center justify-center gap-2 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 disabled:opacity-50 text-slate-700 rounded-xl text-xs font-semibold transition-colors"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E]" />
-              <span>Accès Démo : Responsable IIT</span>
-            </button>
+            {/* Interactive 2-Step Progress Indicator (compact cohesive group) */}
+            <div className="inline-flex items-center gap-2.5 mt-4">
+              <div
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                  step === 'EMAIL'
+                    ? 'bg-[#1B4D9B] text-white shadow-xs'
+                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                }`}
+              >
+                {step === 'OTP' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                ) : (
+                  <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px]">
+                    1
+                  </span>
+                )}
+                <span>{t.authStepEmail}</span>
+              </div>
+              <div className="h-0.5 w-10 sm:w-12 rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className={`h-full bg-[#1B4D9B] transition-all duration-300 ${
+                    step === 'OTP' ? 'w-full' : 'w-0'
+                  }`}
+                />
+              </div>
+              <div
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold transition-all ${
+                  step === 'OTP'
+                    ? 'bg-[#1B4D9B] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                <span className="w-4 h-4 rounded-full bg-current/15 flex items-center justify-center text-[10px]">
+                  2
+                </span>
+                <span>{t.authStepOtp}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Form Body */}
+          <div className="p-6 flex-1">
+            {step === 'EMAIL' ? (
+              <form onSubmit={handleRequestOtp} className="space-y-4">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-1.5">
+                    {t.fullNameLabel}
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute start-3.5 top-3" />
+                    <input
+                      type="text"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder={t.fullNamePlaceholder}
+                      className="w-full ps-10 pe-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-[#1B4D9B]/10 focus:border-[#1B4D9B] transition-all text-[#0F172A]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-1.5">
+                    {t.emailLabel}
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute start-3.5 top-3" />
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={t.emailPlaceholder}
+                      className="w-full ps-10 pe-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm focus:bg-white focus:outline-hidden focus:ring-4 focus:ring-[#1B4D9B]/10 focus:border-[#1B4D9B] transition-all text-[#0F172A]"
+                      required
+                      autoFocus
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1.5">{t.authEmailHint}</p>
+                </div>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 hover:border-[#1B4D9B]/30 transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={acceptConsent}
+                    onChange={(e) => setAcceptConsent(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#1B4D9B] focus:ring-[#1B4D9B]"
+                  />
+                  <span className="text-[11px] text-slate-600 leading-relaxed">
+                    {t.consentText}
+                  </span>
+                </label>
+
+                {errorMsg && (
+                  <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2 font-medium">
+                    {errorMsg}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3 bg-[#1B4D9B] hover:bg-[#163F82] text-white font-bold rounded-full shadow-md shadow-[#1B4D9B]/20 flex items-center justify-center gap-2 transition-all text-sm disabled:opacity-60"
+                >
+                  <span>{loading ? t.sendingOtp : t.sendOtpBtn}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyOtp} className="space-y-5">
+                <div className="p-3.5 rounded-2xl bg-[#EFF6FF]/90 border border-[#1B4D9B]/20 text-xs text-[#163F82] flex items-center gap-2.5">
+                  <Mail className="w-4 h-4 text-[#1B4D9B] flex-shrink-0" />
+                  <div className="min-w-0">
+                    <span>{t.otpSentTo} </span>
+                    <strong className="font-bold break-all">{email}</strong>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wide mb-2.5 text-center">
+                    {t.otpLabel}
+                  </label>
+                  <div
+                    dir="ltr"
+                    className="flex items-center justify-center gap-2 sm:gap-2.5"
+                    onPaste={(e) => {
+                      e.preventDefault();
+                      fillOtpFromString(e.clipboardData.getData('text'));
+                    }}
+                  >
+                    {otpDigits.map((digit, idx) => (
+                      <input
+                        key={idx}
+                        ref={(el) => {
+                          otpRefs.current[idx] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={1}
+                        value={digit}
+                        onChange={(e) => handleOtpDigitChange(idx, e.target.value)}
+                        onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                        aria-label={`Digit ${idx + 1}`}
+                        className="w-10 h-12 sm:w-12 sm:h-14 text-center font-mono text-xl font-extrabold rounded-2xl border-2 border-slate-200 bg-slate-50/70 text-[#163F82] focus:bg-white focus:border-[#1B4D9B] focus:ring-4 focus:ring-[#1B4D9B]/15 focus:outline-hidden transition-all"
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {feedback && (
+                  <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 font-medium text-center">
+                    {feedback}
+                  </p>
+                )}
+
+                {errorMsg && (
+                  <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2 font-medium text-center">
+                    {errorMsg}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading || code.length !== OTP_LENGTH}
+                  className="w-full py-3 bg-[#E5AD06] hover:bg-[#D19B00] text-[#0F172A] font-extrabold rounded-full shadow-md shadow-[#E5AD06]/25 flex items-center justify-center gap-2 transition-all text-sm disabled:opacity-50"
+                >
+                  <span>{loading ? t.verifyingOtp : t.verifyOtpBtn}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('EMAIL');
+                    setOtpDigits(Array(OTP_LENGTH).fill(''));
+                    setErrorMsg(null);
+                  }}
+                  className="w-full py-1.5 text-xs text-slate-500 hover:text-[#1B4D9B] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{t.changeEmail}</span>
+                </button>
+              </form>
+            )}
           </div>
         </div>
       </div>

@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 import { TrackCard } from './TrackCard';
 import { VisionMascot } from './VisionMascot';
+import { FormattedMessage } from './FormattedMessage';
+import { useLanguage } from '@/lib/i18n';
 
 interface ChatMessageItemProps {
   message: ChatMessage;
@@ -36,7 +38,7 @@ const CRAG_BADGE: Record<CragStatus, { label: string; classes: string }> = {
     classes: 'bg-amber-50 text-amber-700 border-amber-200/80',
   },
   NO_MATCH: {
-    label: 'Hors corpus',
+    label: 'Info non disponible',
     classes: 'bg-slate-100 text-slate-600 border-slate-200',
   },
 };
@@ -47,39 +49,69 @@ const SCHOOL_PILL: Record<string, string> = {
   ISA: 'bg-amber-50 text-[#D97706] border-amber-200',
 };
 
+/**
+ * Strips redundant RAG chunk metadata headers ([École: ... | Section: ...])
+ * and raw Markdown markers (#, **, >) so students & parents read clean prose.
+ */
+function cleanCitationSnippet(raw: string): string {
+  return raw
+    .replace(/^\s*\[[^\]]*École\s*:[^\]]*\]\s*/i, '')
+    .replace(/#{1,6}\s*/g, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/(^|\s)>\s*/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
   message,
-  senderLabel = 'Visiteur',
+  senderLabel = 'Vous',
   onActionTrigger,
   onSelectTrack,
 }) => {
+  const { t } = useLanguage();
   const [sourcesOpen, setSourcesOpen] = useState(false);
 
   const isVision = message.sender === 'vision';
   const summary = message.transcriptSummary;
-  const arabicChars = (message.content.match(/[\u0600-\u06FF]/g) || []).length;
-  const latinChars = (message.content.match(/[A-Za-z]/g) || []).length;
+  const isDefaultFrenchNoMatch =
+    isVision &&
+    message.cragStatus === 'NO_MATCH' &&
+    /^Je ne dispose d['’]aucun passage officiel/i.test(message.content.trim());
+  const displayContent = isDefaultFrenchNoMatch ? t.noMatchLocalizedReply : message.content;
+  const arabicChars = (displayContent.match(/[\u0600-\u06FF]/g) || []).length;
+  const latinChars = (displayContent.match(/[A-Za-z]/g) || []).length;
   const isRtlContent = arabicChars > 0 && arabicChars >= latinChars * 0.5;
-  const cragBadge = message.cragStatus ? CRAG_BADGE[message.cragStatus] : null;
+  const cragBadge = message.cragStatus
+    ? {
+        ...CRAG_BADGE[message.cragStatus],
+        label:
+          message.cragStatus === 'GROUNDED'
+            ? t.groundedBadge
+            : message.cragStatus === 'LOW_CONFIDENCE'
+            ? t.lowConfBadge
+            : t.noMatchBadge,
+      }
+    : null;
   const citationCount = message.citations?.length ?? 0;
 
   if (!isVision) {
     return (
       <div className="flex w-full justify-end animate-msg-enter">
         <div className="flex flex-row-reverse items-start gap-2.5 max-w-[85%] sm:max-w-[75%]">
-          <div className="w-8 h-8 rounded-full bg-[#0F2A5F] text-white flex items-center justify-center flex-shrink-0 shadow-xs mt-1">
+          <div className="w-8 h-8 rounded-full bg-[#1B4D9B] text-white flex items-center justify-center flex-shrink-0 shadow-xs mt-1">
             <User className="w-4 h-4" />
           </div>
           <div className="space-y-1">
-            <div className="flex items-center justify-end gap-2 text-[11px] text-slate-400">
-              <span className="font-semibold text-slate-600">{senderLabel}</span>
+            <div className="flex items-center justify-end gap-2 text-[11px] text-slate-500">
+              <span className="font-semibold text-[#163F82]">{senderLabel}</span>
               <span>{message.timestamp}</span>
             </div>
-            <div className="px-4 py-3 rounded-2xl rounded-tr-sm bg-[#EFF6FF] border border-blue-200/80 text-[#0F172A] text-sm leading-relaxed shadow-xs">
+            <div className="px-4 py-3 rounded-2xl rounded-tr-sm bg-[#1B4D9B] text-white text-sm leading-relaxed shadow-sm">
               {message.isVoice && (
-                <div className="flex items-center gap-1.5 text-[11px] font-semibold mb-1 text-[#1D4ED8]">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold mb-1 text-blue-100">
                   <Volume2 className="w-3.5 h-3.5" />
-                  <span>Note vocale transcrite</span>
+                  <span>{t.voiceNoteLabel}</span>
                 </div>
               )}
               <p
@@ -105,28 +137,31 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
         <div className="space-y-2.5 flex-1 min-w-0">
           {/* Clean minimalist header */}
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="font-bold text-[#0F2A5F]">VISION</span>
+            <span className="font-bold text-[#163F82]">VISION</span>
             {cragBadge && (
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${cragBadge.classes}`}
               >
-                <ShieldCheck className="w-3 h-3" />
+                {message.cragStatus === 'GROUNDED' ? (
+                  <ShieldCheck className="w-3 h-3" />
+                ) : message.cragStatus === 'LOW_CONFIDENCE' ? (
+                  <AlertTriangle className="w-3 h-3" />
+                ) : (
+                  <ShieldAlert className="w-3 h-3" />
+                )}
                 {cragBadge.label}
               </span>
             )}
-            <span className="text-slate-400">{message.timestamp}</span>
+            <span className="text-slate-500">{message.timestamp}</span>
           </div>
 
           {/* Editorial Light-Mode Bubble */}
-          <div className="p-4 sm:p-5 rounded-2xl rounded-tl-sm bg-white border border-slate-200/90 text-[#0F172A] shadow-xs space-y-3">
-            <p
-              dir={isRtlContent ? 'rtl' : 'ltr'}
-              className={`text-sm whitespace-pre-wrap ${
-                isRtlContent ? 'text-right leading-[1.75]' : 'text-left leading-relaxed'
-              }`}
-            >
-              {message.content}
-            </p>
+          <div className="p-4 sm:p-5 rounded-2xl rounded-tl-sm bg-white border border-slate-200/85 text-[#0F172A] shadow-xs space-y-3">
+            <FormattedMessage
+              content={displayContent}
+              isRtl={isRtlContent}
+              onCitationClick={() => setSourcesOpen(true)}
+            />
 
             {/* VLM Transcript Extraction Summary Card (VISION 1.4_Reader) */}
             {summary && (
@@ -244,9 +279,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-50 hover:bg-blue-50 text-slate-700 hover:text-[#1D4ED8] border border-slate-200 hover:border-blue-200 text-[11px] font-semibold transition-colors"
                 >
                   <BookOpen className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                  <span>
-                    {citationCount} {citationCount > 1 ? 'sources officielles' : 'source officielle'}
-                  </span>
+                  <span>{t.sourcesLabel(citationCount)}</span>
                   {sourcesOpen ? (
                     <ChevronUp className="w-3.5 h-3.5" />
                   ) : (
@@ -263,7 +296,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                         'bg-slate-100 text-slate-700 border-slate-200';
                       return (
                         <div
-                          key={cite.id || idx}
+                          key={`${cite.id || 'cite'}-${idx}`}
                           className="text-xs bg-slate-50/80 p-2.5 rounded-xl border border-slate-200/80 text-slate-600"
                         >
                           <div className="flex flex-wrap items-center gap-1.5 mb-1">
@@ -285,8 +318,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                             )}
                           </div>
                           {cite.snippet && (
-                            <p dir="auto" className="text-[11px] text-slate-600 line-clamp-3">
-                              {cite.snippet}
+                            <p dir="auto" className="text-[11px] leading-relaxed text-slate-600 line-clamp-3">
+                              {cleanCitationSnippet(cite.snippet)}
                             </p>
                           )}
                         </div>
@@ -301,8 +334,12 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
           {/* Recommendations list */}
           {message.recommendations && message.recommendations.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-              {message.recommendations.map((rec) => (
-                <TrackCard key={rec.trackCode} recommendation={rec} onSelect={onSelectTrack} />
+              {message.recommendations.map((rec, idx) => (
+                <TrackCard
+                  key={`${rec.trackCode || 'track'}-${idx}`}
+                  recommendation={rec}
+                  onSelect={onSelectTrack}
+                />
               ))}
             </div>
           )}
@@ -312,71 +349,62 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
             <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-amber-900 font-medium">
                 <ShieldAlert className="w-4 h-4 text-amber-600 flex-shrink-0" />
-                <span>
-                  Activez votre espace Candidat pour déposer votre relevé officiel et sauvegarder
-                  votre dossier.
-                </span>
+                <span>{t.ctaAuthText}</span>
               </div>
               <button
                 type="button"
                 onClick={() => onActionTrigger?.('AUTH_REQUIRED')}
-                className="px-3.5 py-1.5 bg-[#0F2A5F] hover:bg-[#173B80] text-white font-semibold rounded-xl flex items-center gap-1.5 flex-shrink-0 shadow-xs transition-colors"
+                className="px-4 py-1.5 bg-[#E5AD06] hover:bg-[#D19B00] text-[#0F172A] font-bold rounded-full flex items-center gap-1.5 flex-shrink-0 shadow-xs transition-colors"
               >
-                <span>Devenir Candidat</span>
+                <span>{t.ctaAuthBtn}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
           {message.actionPrompt === 'CONFIRM_SHORTLIST' && (
-            <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
-              <span className="text-[#0F2A5F] font-medium">
-                Ces filières vous intéressent ? Enregistrez votre sélection dans votre dossier.
-              </span>
+            <div className="p-3.5 bg-[#EFF6FF]/90 border border-[#1B4D9B]/20 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-[#163F82] font-medium">{t.ctaShortlistText}</span>
               <button
                 type="button"
                 onClick={() => onActionTrigger?.('CONFIRM_SHORTLIST')}
-                className="px-3.5 py-1.5 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-semibold rounded-xl flex items-center gap-1.5 flex-shrink-0 shadow-xs transition-colors"
+                className="px-4 py-1.5 bg-[#1B4D9B] hover:bg-[#163F82] text-white font-semibold rounded-full flex items-center gap-1.5 flex-shrink-0 shadow-xs transition-colors"
               >
-                <span>Sauvegarder ma shortlist</span>
+                <span>{t.ctaShortlistBtn}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
           {message.actionPrompt === 'UPLOAD_RELEVE' && (
-            <div className="p-3 bg-emerald-50/80 border border-emerald-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="p-3.5 bg-emerald-50/80 border border-emerald-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-emerald-900 font-medium">
                 <FileUp className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-                <span>
-                  Déposez votre relevé de notes (PDF, PNG ou JPG) pour pré-remplir votre dossier.
-                </span>
+                <span>{t.ctaUploadText}</span>
               </div>
               <button
                 type="button"
                 onClick={() => onActionTrigger?.('UPLOAD_RELEVE')}
-                className="px-3.5 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold rounded-xl flex items-center gap-1.5 flex-shrink-0 shadow-xs transition-colors"
+                className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#115E59] text-white font-semibold rounded-full flex items-center gap-1.5 flex-shrink-0 shadow-xs transition-colors"
               >
-                <span>Téléverser mon relevé</span>
+                <span>{t.ctaUploadBtn}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
           {message.actionPrompt === 'BOOK_SLOT' && (
-            <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-[#0F2A5F] font-medium">
-                <Calendar className="w-4 h-4 text-[#1D4ED8] flex-shrink-0" />
-                <span>
-                  Dossier prêt : consultez les créneaux d’entretien avec le Responsable NAU.
-                </span>
+            <div className="p-3.5 bg-[#EFF6FF]/90 border border-[#1B4D9B]/20 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-[#163F82] font-medium">
+                <Calendar className="w-4 h-4 text-[#1B4D9B] flex-shrink-0" />
+                <span>{t.ctaBookText}</span>
               </div>
               <button
                 type="button"
                 onClick={() => onActionTrigger?.('BOOK_SLOT')}
-                className="px-3.5 py-1.5 bg-[#0F2A5F] hover:bg-[#173B80] text-white font-semibold rounded-xl flex items-center gap-1.5 flex-shrink-0 shadow-xs transition-colors"
+                className="px-4 py-1.5 bg-[#1B4D9B] hover:bg-[#163F82] text-white font-semibold rounded-full flex items-center gap-1.5 flex-shrink-0 shadow-xs transition-colors"
               >
-                <span>Choisir un créneau</span>
+                <span>{t.ctaBookBtn}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>

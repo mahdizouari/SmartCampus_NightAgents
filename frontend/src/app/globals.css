@@ -2,15 +2,16 @@
 
 :root {
   color-scheme: light;
-  --bg-canvas: #F8FAFC;
+  --bg-canvas: #F4F7FB;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F1F5F9;
+  --bg-subtle: #EEF2F7;
   --border-subtle: #E2E8F0;
   --ink-primary: #0F172A;
   --ink-secondary: #334155;
   --ink-muted: #64748B;
-  --nau-navy: #0F2A5F;
-  --iit-blue: #1D4ED8;
+  --nau-navy: #163F82;
+  --iit-blue: #1B4D9B;
+  --iit-gold: #E5AD06;
   --isb-teal: #0F766E;
   --isa-amber: #D97706;
 }
@@ -18,8 +19,9 @@
 @theme inline {
   --color-background: var(--bg-canvas);
   --color-foreground: var(--ink-primary);
-  --color-nau-navy: #0F2A5F;
-  --color-iit-blue: #1D4ED8;
+  --color-nau-navy: #163F82;
+  --color-iit-blue: #1B4D9B;
+  --color-iit-gold: #E5AD06;
   --color-isb-teal: #0F766E;
   --color-isa-amber: #D97706;
   --font-sans: var(--font-sans), var(--font-arabic), system-ui, -apple-system, sans-serif;
@@ -31,6 +33,16 @@ body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans), var(--font-arabic), system-ui, -apple-system, sans-serif;
+}
+
+/* Universal pointer cursor for all interactive elements in Tailwind CSS v4 */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+a[href],
+select:not(:disabled),
+input[type="checkbox"]:not(:disabled),
+label {
+  cursor: pointer;
 }
 
 /* Subtle custom scrollbars for light-mode canvas */
@@ -153,4 +165,118 @@ body {
 
 .animate-modal-enter {
   animation: modal-enter 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes robot-nod {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  30% {
+    transform: translateY(-7px) rotate(-3deg) scale(1.04);
+  }
+  65% {
+    transform: translateY(-3px) rotate(3deg) scale(1.03);
+  }
+}
+
+@keyframes glow-breathe {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes badge-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.9) translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.bg-campus-mesh {
+  background-color: #F4F7FB;
+  background-image:
+    radial-gradient(at 12% 8%, rgba(219, 234, 254, 0.72) 0px, transparent 52%),
+    radial-gradient(at 88% 85%, rgba(254, 243, 199, 0.45) 0px, transparent 48%),
+    radial-gradient(at 85% 15%, rgba(204, 251, 241, 0.38) 0px, transparent 44%),
+    radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 24px 24px;
+}
+
+.animate-robot-nod {
+  animation: robot-nod 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-glow-breathe {
+  animation: glow-breathe 3.4s ease-in-out infinite;
+}
+
+.animate-badge-pop {
+  animation: badge-pop 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes vision-wave-hand {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  15% {
+    transform: rotate(-28deg);
+  }
+  30% {
+    transform: rotate(18deg);
+  }
+  45% {
+    transform: rotate(-24deg);
+  }
+  60% {
+    transform: rotate(12deg);
+  }
+  75% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes vision-blink {
+  0%, 92%, 100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes vision-antenna-glow {
+  0%, 100% {
+    opacity: 0.75;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+.animate-vision-wave {
+  transform-origin: 78px 72px;
+  animation: vision-wave-hand 2.4s ease-in-out infinite;
+}
+
+.animate-vision-blink {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: vision-blink 4.2s ease-in-out infinite;
+}
+
+.animate-vision-antenna {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: vision-antenna-glow 2s ease-in-out infinite;
 }

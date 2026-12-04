@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { JetBrains_Mono, Noto_Sans_Arabic, Plus_Jakarta_Sans } from 'next/font/google';
+import { LanguageProvider } from '@/lib/i18n';
 import './globals.css';
 
 const jakartaSans = Plus_Jakarta_Sans({
@@ -37,7 +38,7 @@ export default function RootLayout({
       className={`light ${jakartaSans.variable} ${notoArabic.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
       <body className="min-h-full bg-[#F8FAFC] text-[#0F172A] font-sans selection:bg-blue-100 selection:text-[#0F2A5F]">
-        {children}
+        <LanguageProvider>{children}</LanguageProvider>
       </body>
     </html>
   );

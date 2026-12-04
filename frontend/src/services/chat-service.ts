@@ -11,7 +11,6 @@ import {
   TrackRecommendation,
   VisionSubAgentId,
 } from '@/types';
-import { INITIAL_MESSAGES } from '@/lib/mock-data';
 
 export interface SendMessagePayload {
   sessionId?: string;
@@ -57,42 +56,66 @@ export interface ChatResponse {
 
 export type ChatMessageResponse = ChatResponse;
 
+let serviceMsgCounter = 0;
+function nextServiceMsgId(prefix: string): string {
+  serviceMsgCounter += 1;
+  return `${prefix}-${Date.now()}-${serviceMsgCounter}`;
+}
+
 class ChatService {
-  private memoryHistory: ChatMessage[] = [...INITIAL_MESSAGES];
+  private memoryHistory: ChatMessage[] = [];
 
   public getLocalHistory(): ChatMessage[] {
-    return this.memoryHistory;
+    return [...this.memoryHistory];
   }
 
   public resetHistory(): void {
-    this.memoryHistory = [...INITIAL_MESSAGES];
+    this.memoryHistory = [];
   }
 
   public appendMessage(msg: ChatMessage): void {
-    this.memoryHistory.push(msg);
+    this.memoryHistory = [...this.memoryHistory, msg];
   }
 
-  public async sendMessage(payload: SendMessagePayload): Promise<ChatMessage> {
-    const activeGuestSid = payload.sessionId || apiClient.getStoredGuestSessionId() || undefined;
+  public addUserMessage(
+    content: string,
+    isVoice = false,
+    detectedDialect?: 'French' | 'Tunisian_Derja' | 'Arabizi',
+  ): ChatMessage {
     const userMsg: ChatMessage = {
-      id: `usr-${Date.now()}`,
+      id: nextServiceMsgId('usr'),
       sender: 'user',
-      content: payload.message,
+      content,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      isVoice: payload.isVoice,
-      detectedDialect: payload.detectedDialect,
+      isVoice,
+      detectedDialect,
     };
-    this.memoryHistory.push(userMsg);
+    this.appendMessage(userMsg);
+    return userMsg;
+  }
+
+  public async sendMessage(
+    payload: SendMessagePayload,
+    options?: { skipAppendUser?: boolean },
+  ): Promise<ChatMessage> {
+    const activeGuestSid = payload.sessionId || apiClient.getStoredGuestSessionId() || undefined;
+    if (!options?.skipAppendUser) {
+      this.addUserMessage(payload.message, Boolean(payload.isVoice), payload.detectedDialect);
+    }
 
     try {
-      const res = await apiClient.post<ChatResponse>('/chat/message', {
-        ...payload,
-        sessionId: activeGuestSid,
-        session_id: activeGuestSid,
-      });
+      const res = await apiClient.post<ChatResponse>(
+        '/chat/message',
+        {
+          ...payload,
+          sessionId: activeGuestSid,
+          session_id: activeGuestSid,
+        },
+        { timeoutMs: 130000 },
+      );
 
       const botMsg: ChatMessage = {
-        id: `vis-${Date.now()}`,
+        id: nextServiceMsgId('vis'),
         sender: 'vision',
         subAgent: res.subAgent || res.sub_agent,
         content: res.reply || res.reply_text || '',
@@ -121,11 +144,11 @@ class ChatService {
           : undefined,
         candidateStatus: res.candidate_status,
       };
-      this.memoryHistory.push(botMsg);
+      this.appendMessage(botMsg);
       return botMsg;
     } catch {
       const botMsg = this.generateFallbackResponse(payload.message);
-      this.memoryHistory.push(botMsg);
+      this.appendMessage(botMsg);
       return botMsg;
     }
   }
@@ -145,7 +168,7 @@ class ChatService {
       isArabizi
     ) {
       return {
-        id: `vis-${Date.now()}`,
+        id: nextServiceMsgId('vis'),
         sender: 'vision',
         subAgent: '1.5_Advisor',
         detectedDialect: isArabizi ? 'Arabizi' : isDerja ? 'Tunisian_Derja' : 'French',
@@ -189,7 +212,7 @@ class ChatService {
 
     if (lower.includes('releve') || lower.includes('relevé') || lower.includes('note') || lower.includes('inscription')) {
       return {
-        id: `vis-${Date.now()}`,
+        id: nextServiceMsgId('vis'),
         sender: 'vision',
         subAgent: '1.4_Reader',
         content:
@@ -200,7 +223,7 @@ class ChatService {
     }
 
     return {
-      id: `vis-${Date.now()}`,
+      id: nextServiceMsgId('vis'),
       sender: 'vision',
       subAgent: '1.2_Librarian',
       candidateStatus: 'PROFILING',
