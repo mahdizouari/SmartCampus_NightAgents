@@ -1,5 +1,18 @@
 """Pydantic schemas for data validation."""
 
+from app.schemas.eligibility import (
+    CriterionScoreBreakdown,
+    EligibilityEvaluationRequest,
+    EligibilityEvaluationResponse,
+    EligibilityVerdict,
+    EntryTrack,
+    ProgramCompatibilityRecommendation,
+    ProgramGatekeeperResult,
+    RuleCheckResult,
+    SchoolScopeFilter,
+    SubjectGradeInput,
+    SubjectMatchDetail,
+)
 from app.schemas.health import (
     DatabaseHealthResponse,
     HealthResponse,
@@ -40,6 +53,17 @@ __all__ = [
     "HealthResponse",
     "DatabaseHealthResponse",
     "RedisHealthResponse",
+    "CriterionScoreBreakdown",
+    "EligibilityEvaluationRequest",
+    "EligibilityEvaluationResponse",
+    "EligibilityVerdict",
+    "EntryTrack",
+    "ProgramCompatibilityRecommendation",
+    "ProgramGatekeeperResult",
+    "RuleCheckResult",
+    "SchoolScopeFilter",
+    "SubjectGradeInput",
+    "SubjectMatchDetail",
     "MessageTurn",
     "HotConversationResponse",
     "GuestSessionResponse",

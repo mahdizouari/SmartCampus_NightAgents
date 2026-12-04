@@ -8,6 +8,7 @@ from app.api.v1.endpoints import (
     documents,
     health,
     knowledge,
+    orientation,
     rag,
     voice_notes,
 )
@@ -71,5 +72,12 @@ api_router.include_router(
     rag.router,
     prefix="/rag",
     tags=["RAG Q&A (1.2_Librarian)"],
+)
+
+# Include Orientation Eligibility & Compatibility endpoints under /api/v1/orientation (SA-79)
+api_router.include_router(
+    orientation.router,
+    prefix="/orientation",
+    tags=["Orientation & Eligibility (SA-79)"],
 )
 
