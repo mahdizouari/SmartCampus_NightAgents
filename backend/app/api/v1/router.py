@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
+    appointments,
     auth,
     catalog,
     catalog_management,
@@ -79,5 +80,10 @@ api_router.include_router(
     orientation.router,
     prefix="/orientation",
     tags=["Orientation & Eligibility (SA-79)"],
+# Include interview slot & appointment scheduling endpoints under /api/v1/appointments (SA-83)
+api_router.include_router(
+    appointments.router,
+    prefix="/appointments",
+    tags=["Appointments & Scheduling (2.1_Scheduler)"],
 )
 
