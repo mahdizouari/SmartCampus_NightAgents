@@ -1,5 +1,16 @@
 """Pydantic schemas for data validation."""
 
+from app.schemas.appointment import (
+    AppointmentBookRequest,
+    AppointmentCancelRequest,
+    AppointmentListResponse,
+    AppointmentRescheduleRequest,
+    AppointmentResponse,
+    SlotHoldRequest,
+    SlotHoldResponse,
+    SlotListResponse,
+    SlotResponse,
+)
 from app.schemas.health import (
     DatabaseHealthResponse,
     HealthResponse,
@@ -40,6 +51,15 @@ __all__ = [
     "HealthResponse",
     "DatabaseHealthResponse",
     "RedisHealthResponse",
+    "SlotResponse",
+    "SlotListResponse",
+    "SlotHoldRequest",
+    "SlotHoldResponse",
+    "AppointmentBookRequest",
+    "AppointmentRescheduleRequest",
+    "AppointmentCancelRequest",
+    "AppointmentResponse",
+    "AppointmentListResponse",
     "MessageTurn",
     "HotConversationResponse",
     "GuestSessionResponse",
