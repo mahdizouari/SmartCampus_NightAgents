@@ -28,6 +28,7 @@ from app.services.rag_eval_service import (  # noqa: E402
     RagRetrievalConfig,
     evaluate_rag_live,
     evaluate_rag_local_corpus,
+    tune_hybrid_retrieval_live,
     tune_hybrid_retrieval_local,
 )
 
@@ -86,6 +87,16 @@ def main() -> int:
     parser.add_argument("--lexical-weight", type=float, default=0.45)
     parser.add_argument("--rrf-k", type=int, default=60)
     parser.add_argument(
+        "--retrieval-only",
+        action="store_true",
+        help="In --live mode, benchmark pgvector+FTS retrieval & CRAG refusal without LLM calls",
+    )
+    parser.add_argument(
+        "--full-qa",
+        action="store_true",
+        help="In --live --tune mode, invoke the full LLM QA pipeline for every grid config",
+    )
+    parser.add_argument(
         "--output-json",
         type=Path,
         default=None,
@@ -93,7 +104,40 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.live and args.tune:
+
+        async def _run_live_tune() -> tuple[RagEvalReport, list[RagEvalReport]]:
+            async with async_session_factory() as session:
+                return await tune_hybrid_retrieval_live(
+                    session,
+                    iit_corpus_only=args.iit_only,
+                    retrieval_only=not args.full_qa,
+                )
+
+        best, all_reports = asyncio.run(_run_live_tune())
+        print("\n=== Live pgvector + FTS Grid Tuning Comparison ===")
+        for idx, r in enumerate(all_reports, start=1):
+            print(
+                f"[{idx}] {r.config.label()} -> "
+                f"Recall@{r.config.top_k}={r.recall_at_k:.4f}, MRR={r.mrr:.4f}, "
+                f"Faithfulness={r.faithfulness_score:.4f}, "
+                f"TrapRefusal={r.trap_refusal_rate_pct:.1f}%"
+            )
+        print("\n=== Best Live Configuration ===")
+        _print_report(best)
+        if args.output_json:
+            payload = {
+                "generated_at": datetime.now(UTC).isoformat(),
+                "best": best.to_dict(),
+                "grid": [r.to_dict() for r in all_reports],
+            }
+            args.output_json.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+        return 0
+
     if args.live:
+
         async def _run_live() -> RagEvalReport:
             cfg = RagRetrievalConfig(
                 top_k=args.top_k,
@@ -102,7 +146,12 @@ def main() -> int:
                 rrf_k=args.rrf_k,
             )
             async with async_session_factory() as session:
-                return await evaluate_rag_live(session, config=cfg)
+                return await evaluate_rag_live(
+                    session,
+                    config=cfg,
+                    iit_corpus_only=args.iit_only,
+                    retrieval_only=args.retrieval_only,
+                )
 
         report = asyncio.run(_run_live())
         _print_report(report)

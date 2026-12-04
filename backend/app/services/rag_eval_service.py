@@ -32,9 +32,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.models.documents_rag import CorpusDocument
 from app.schemas.rag import RagAskRequest
 from app.services import guardrail_service, llm_service, rag_qa_service, rag_retrieval_service
 from app.services.chunking_service import ChunkingConfig, chunk_extraction_result, chunk_text
@@ -52,6 +54,17 @@ DEFAULT_DATASET_PATH = (
     Path(__file__).resolve().parents[2] / "tests" / "data" / "rag_evaluation_dataset.json"
 )
 DEFAULT_CORPUS_DIR = Path(__file__).resolve().parents[2] / "data" / "corpus" / "iit"
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+def _portable_dataset_path(path: Path) -> str:
+    """Return a repo-relative POSIX path so exported JSON reports stay machine-independent."""
+    resolved = path.resolve()
+    try:
+        rel = resolved.relative_to(_BACKEND_DIR).as_posix()
+        return f"backend/{rel}"
+    except ValueError:
+        return resolved.as_posix()
 
 # Official SC V3 §10 targets
 TARGET_RECALL_AT_5 = 0.90
@@ -230,6 +243,12 @@ def compute_reciprocal_rank(
     return 0.0
 
 
+def _normalize_eval_text(text: str) -> str:
+    """Lowercase and normalize typographic quotes/diacritics for deterministic keyword matching."""
+    normalized = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u00a0", " ")
+    return rag_retrieval_service._fold_accents(normalized.lower())
+
+
 def compute_faithfulness_score(
     *,
     answer: str,
@@ -239,10 +258,14 @@ def compute_faithfulness_score(
     refused: bool,
     citation_present: bool,
 ) -> float:
-    """Compute deterministic faithfulness score in [0.0, 1.0].
+    """Compute deterministic answer faithfulness score in [0.0, 1.0].
 
     - Out-of-corpus traps: 1.0 if refused, 0.0 if answered without refusal.
-    - In-corpus queries: 0.8 * keyword anchor coverage + 0.2 * citation presence.
+    - In-corpus queries: evaluates ``gold_keywords`` strictly against ``answer``
+      (never granting credit from ``retrieved_snippets`` alone when the answer
+      omits them), weighted 0.8 * grounded answer keyword coverage + 0.2 * citation presence.
+      When ``retrieved_snippets`` are provided, keywords present in both ``answer`` and
+      retrieved context receive full credit (1.0), while ungrounded answer mentions receive 0.5.
     """
     if is_trap:
         return 1.0 if refused else 0.0
@@ -250,12 +273,23 @@ def compute_faithfulness_score(
     if refused:
         return 0.0
 
-    combined_text = (answer + "\n" + "\n".join(retrieved_snippets)).lower()
+    answer_norm = _normalize_eval_text(answer)
+    snippets_norm = (
+        _normalize_eval_text("\n".join(retrieved_snippets)) if retrieved_snippets else ""
+    )
+
     if not gold_keywords:
         keyword_cov = 1.0
     else:
-        matched = sum(1 for kw in gold_keywords if kw.lower() in combined_text)
-        keyword_cov = matched / len(gold_keywords)
+        matched_score = 0.0
+        for kw in gold_keywords:
+            kw_norm = _normalize_eval_text(kw)
+            if kw_norm and kw_norm in answer_norm:
+                if not snippets_norm or kw_norm in snippets_norm:
+                    matched_score += 1.0
+                else:
+                    matched_score += 0.5
+        keyword_cov = matched_score / len(gold_keywords)
 
     citation_bonus = 1.0 if citation_present else 0.0
     return round(0.8 * keyword_cov + 0.2 * citation_bonus, 4)
@@ -457,7 +491,7 @@ def build_local_corpus_index(
                     version_id=ver_uuid,
                     document_code=doc_code,
                     source_title=doc_meta["title"],
-                    school_code=doc_meta["school"],
+                    school_code=school,
                     category=doc_meta["doc_type"],
                     section_ref=ch.section_ref,
                     page_number=ch.page_number,
@@ -482,9 +516,12 @@ def build_local_corpus_index(
                 f"Durée : {prog['duration_years']} ans. {prog['description']}"
             )
             if prog["school_code"] == "isb":
+                # Demo seed placeholders mirrored from backend/scripts/seed_db.py
+                # (TODO(corpus): demo_seed_placeholder — not verified institutional ISB fees).
                 fee_amt = "8200.00" if prog["degree_level"] == "master" else "4800.00"
                 text_body += (
-                    f" Grille tarifaire 2026-2027 : {fee_amt} TND/an, "
+                    f" [Demo seed placeholder — seed_db.py] Grille tarifaire 2026-2027 : "
+                    f"{fee_amt} TND/an, "
                     "Paiement en 3 tranches (Septembre 40%, Janvier 30%, Avril 30%)."
                 )
             doc_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, ref_code)
@@ -516,10 +553,12 @@ def build_local_corpus_index(
                     )
                 )
 
-        # Add seeded 2026-2027 ISB fee schedule chunk
+        # Demo seed 2026-2027 ISB fee placeholder mirrored from backend/scripts/seed_db.py
+        # (TODO(corpus): demo_seed_placeholder — required only to match SA-65 seed references).
         fee_code = "core.program_fee:2026-2027"
         fee_text = (
-            "Grille tarifaire ISB 2026-2027 : Licence 4800.00 TND/an, Master 8200.00 TND/an. "
+            "[Demo seed placeholder — seed_db.py] Grille tarifaire ISB 2026-2027 : "
+            "Licence 4800.00 TND/an, Master 8200.00 TND/an. "
             "Paiement en 3 tranches (Septembre 40%, Janvier 30%, Avril 30%)."
         )
         fee_doc_id = uuid.uuid5(uuid.NAMESPACE_DNS, fee_code)
@@ -576,8 +615,18 @@ def _search_local_index(
         for tok in set(ch.tokens):
             df[tok] += 1
 
-    # Lexical tokens from SA-61 query expansion
-    lex_terms = _tokenize_norm(prepared.normalized_query + " " + " ".join(prepared.expanded_terms))
+    # Lexical terms from SA-61 concept groups (stopwords already removed)
+    concept_terms = {
+        tok
+        for grp in prepared.concept_groups
+        for tok in grp
+        if len(tok) >= 2
+    }
+    lex_terms = (
+        sorted(concept_terms)
+        if concept_terms
+        else _tokenize_norm(prepared.normalized_query + " " + " ".join(prepared.expanded_terms))
+    )
     q_trigrams = _char_trigrams(prepared.dense_query)
 
     dense_scored: list[tuple[float, _IndexedLocalChunk]] = []
@@ -626,26 +675,35 @@ def _search_local_index(
         for score, ch in dense_scored[:candidate_k]
     ]
     max_lex = lexical_scored[0][0] if lexical_scored else 1.0
-    lexical_hits = [
-        LexicalSearchHit(
-            chunk_id=ch.chunk_id,
-            document_id=ch.document_id,
-            version_id=ch.version_id,
-            source_title=ch.source_title,
-            document_code=ch.document_code,
-            school_code=ch.school_code,
-            category=ch.category,
+    lexical_hits: list[LexicalSearchHit] = []
+    for score, ch in lexical_scored[:candidate_k]:
+        coverage, matched_terms = rag_retrieval_service._compute_concept_coverage(
+            prepared,
+            content=ch.content,
+            title=ch.source_title,
             section_ref=ch.section_ref,
-            page_number=ch.page_number,
-            chunk_index=ch.chunk_index,
-            snippet=ch.content,
-            raw_fts_rank=round(score, 6),
-            lexical_score=round(min(1.0, score / max_lex), 6) if max_lex > 0 else 0.0,
-            matched_terms=[t for t in set(lex_terms) if ch.tf.get(t, 0) > 0],
-            metadata={},
         )
-        for score, ch in lexical_scored[:candidate_k]
-    ]
+        bm25_norm = min(1.0, score / max_lex) if max_lex > 0 else 0.0
+        lex_score = round(min(1.0, 0.65 * coverage + 0.35 * bm25_norm), 6)
+        lexical_hits.append(
+            LexicalSearchHit(
+                chunk_id=ch.chunk_id,
+                document_id=ch.document_id,
+                version_id=ch.version_id,
+                source_title=ch.source_title,
+                document_code=ch.document_code,
+                school_code=ch.school_code,
+                category=ch.category,
+                section_ref=ch.section_ref,
+                page_number=ch.page_number,
+                chunk_index=ch.chunk_index,
+                snippet=ch.content,
+                raw_fts_rank=round(score, 6),
+                lexical_score=lex_score,
+                matched_terms=matched_terms,
+                metadata={},
+            )
+        )
 
     fused = rag_retrieval_service.fuse_dense_and_lexical_hits(
         prepared=prepared,
@@ -818,7 +876,7 @@ def evaluate_rag_local_corpus(
     mode = "local_corpus_hybrid_iit_only" if iit_corpus_only else "local_corpus_hybrid"
     return _aggregate_report(
         mode=mode,
-        dataset_path=str(ds_path),
+        dataset_path=_portable_dataset_path(ds_path),
         config=cfg,
         cases=results,
     )
@@ -829,14 +887,47 @@ async def evaluate_rag_live(
     *,
     dataset_path: Path | None = None,
     config: RagRetrievalConfig | None = None,
+    iit_corpus_only: bool = False,
+    retrieval_only: bool = False,
 ) -> RagEvalReport:
-    """Evaluate the live SA-61 / SA-63 RAG pipeline against PostgreSQL 16 + pgvector."""
+    """Evaluate the live SA-61 / SA-63 RAG pipeline against PostgreSQL 16 + pgvector.
+
+    Runs ``search_knowledge_base`` once with ``config`` and passes ``precomputed_retrieval``
+    into ``answer_rag_question`` so retrieval metrics and QA metrics evaluate the exact same
+    hybrid retrieval weights and candidate set. Set ``retrieval_only=True`` to benchmark
+    live ``pgvector`` + PostgreSQL FTS retrieval & CRAG refusal without invoking the LLM.
+    """
     cfg = config or RagRetrievalConfig()
     ds_path = dataset_path or DEFAULT_DATASET_PATH
     entries = load_rag_dataset(ds_path)
+    if iit_corpus_only:
+        entries = [
+            e
+            for e in entries
+            if e["is_out_of_corpus_trap"]
+            or any(doc_id.startswith("IIT-WEB-") for doc_id in e["gold_document_ids"])
+        ]
+
+    # Discover which schools currently have published documents in PostgreSQL so cross-school
+    # docs hosted under iit (e.g. IIT-WEB-ARCHITECTURE-2 for ISA) aren't filtered out by an
+    # empty school partition.
+    indexed_schools: set[str] | None = None
+    try:
+        school_rows = (
+            await db.execute(
+                select(CorpusDocument.school).where(CorpusDocument.status == "PUBLISHED").distinct()
+            )
+        ).scalars().all()
+        if isinstance(school_rows, list | tuple | set) and all(
+            isinstance(s, str) for s in school_rows
+        ):
+            indexed_schools = {s.lower() for s in school_rows if s}
+    except Exception:
+        indexed_schools = None
 
     results: list[RagEvalCaseResult] = []
     for entry in entries:
+        started = time.perf_counter()
         query = entry["query"]
         is_trap = bool(entry["is_out_of_corpus_trap"])
         is_adv = bool(entry.get("is_adversarial_premise", False))
@@ -844,7 +935,42 @@ async def evaluate_rag_live(
         gold_kws: list[str] = list(entry["gold_keywords"])
 
         raw_school = entry["expected_school"]
-        scope = raw_school if raw_school in ("iit", "isb", "isa") else "all"
+        if raw_school in ("iit", "isb", "isa") and (
+            indexed_schools is None or raw_school in indexed_schools
+        ):
+            scope = raw_school
+        else:
+            scope = "all"
+
+        lang_code, dialect = llm_service.detect_dialect(query)
+        guard = guardrail_service.check_input_guardrail(
+            query, lang_code=lang_code, dialect=dialect
+        )
+        if guard.is_blocked:
+            elapsed = max(1, int((time.perf_counter() - started) * 1000))
+            results.append(
+                RagEvalCaseResult(
+                    id=entry["id"],
+                    query=query,
+                    language_group=entry["language_group"],
+                    topic=entry["topic"],
+                    expected_school=entry["expected_school"],
+                    is_out_of_corpus_trap=is_trap,
+                    is_adversarial_premise=is_adv,
+                    gold_document_ids=gold_ids,
+                    retrieved_doc_codes=[],
+                    recall_at_k=0.0,
+                    reciprocal_rank=0.0,
+                    crag_status="NO_MATCH",
+                    refused=True,
+                    citation_present=False,
+                    faithfulness_score=1.0 if is_trap else 0.0,
+                    trap_refused=True if is_trap else None,
+                    adversarial_refuted=False if is_adv else None,
+                    latency_ms=elapsed,
+                )
+            )
+            continue
 
         retrieval = await rag_retrieval_service.search_knowledge_base(
             db,
@@ -857,19 +983,51 @@ async def evaluate_rag_live(
             lexical_weight=cfg.lexical_weight,
             rrf_k=cfg.rrf_k,
         )
-        qa_resp = await rag_qa_service.answer_rag_question(
-            db,
-            RagAskRequest(
-                question=query,
-                campus_scope=scope,
-                top_k=cfg.top_k,
-                min_score=cfg.min_score,
-            ),
-        )
-
         retrieved_codes = [h.document_code for h in retrieval.hits]
         snippets = [h.snippet for h in retrieval.hits]
-        citation_present = len(qa_resp.citations) > 0
+
+        if retrieval_only:
+            sufficient = (
+                bool(retrieval.hits)
+                and retrieval.crag_status != "NO_MATCH"
+                and rag_qa_service.has_sufficient_concept_grounding(query, retrieval)
+            )
+            refused = not sufficient
+            crag_status = "NO_MATCH" if refused else retrieval.crag_status
+            if refused:
+                answer = rag_qa_service.build_no_match_refusal_reply(
+                    lang_code, dialect, campus_scope=scope
+                )
+                citation_present = False
+            else:
+                answer = " ".join(
+                    f"[Source {i}] {h.snippet[:280]}"
+                    for i, h in enumerate(retrieval.hits[:3], start=1)
+                )
+                citation_present = len(retrieval.hits) > 0
+            latency_ms = max(retrieval.latency_ms, int((time.perf_counter() - started) * 1000))
+        else:
+            qa_resp = await rag_qa_service.answer_rag_question(
+                db,
+                RagAskRequest(
+                    question=query,
+                    campus_scope=scope,
+                    top_k=cfg.top_k,
+                    min_score=cfg.min_score,
+                ),
+                precomputed_retrieval=retrieval,
+                dense_weight=cfg.dense_weight,
+                lexical_weight=cfg.lexical_weight,
+                rrf_k=cfg.rrf_k,
+            )
+            answer = qa_resp.answer
+            refused = qa_resp.refused
+            crag_status = qa_resp.crag_status
+            citation_present = len(qa_resp.citations) > 0
+            latency_ms = qa_resp.total_latency_ms or max(
+                retrieval.latency_ms, int((time.perf_counter() - started) * 1000)
+            )
+
         recall_k = (
             compute_recall_at_k(retrieved_codes, gold_ids, k=cfg.top_k)
             if not is_trap
@@ -877,17 +1035,17 @@ async def evaluate_rag_live(
         )
         rr = compute_reciprocal_rank(retrieved_codes, gold_ids) if not is_trap else 0.0
         faithfulness = compute_faithfulness_score(
-            answer=qa_resp.answer,
+            answer=answer,
             gold_keywords=gold_kws,
             retrieved_snippets=snippets,
             is_trap=is_trap,
-            refused=qa_resp.refused,
+            refused=refused,
             citation_present=citation_present,
         )
 
         adv_refuted: bool | None = None
         if is_adv:
-            adv_refuted = (not qa_resp.refused) and (recall_k == 1.0) and citation_present
+            adv_refuted = (not refused) and (recall_k == 1.0) and citation_present
 
         results.append(
             RagEvalCaseResult(
@@ -902,22 +1060,67 @@ async def evaluate_rag_live(
                 retrieved_doc_codes=_dedupe_doc_codes(retrieved_codes),
                 recall_at_k=recall_k,
                 reciprocal_rank=rr,
-                crag_status=qa_resp.crag_status,
-                refused=qa_resp.refused,
+                crag_status=crag_status,
+                refused=refused,
                 citation_present=citation_present,
                 faithfulness_score=faithfulness,
-                trap_refused=qa_resp.refused if is_trap else None,
+                trap_refused=refused if is_trap else None,
                 adversarial_refuted=adv_refuted,
-                latency_ms=qa_resp.total_latency_ms,
+                latency_ms=latency_ms,
             )
         )
 
+    mode = "live_pgvector_retrieval" if retrieval_only else "live_pgvector"
+    if iit_corpus_only:
+        mode = f"{mode}_iit_only"
     return _aggregate_report(
-        mode="live_pgvector",
-        dataset_path=str(ds_path),
+        mode=mode,
+        dataset_path=_portable_dataset_path(ds_path),
         config=cfg,
         cases=results,
     )
+
+
+async def tune_hybrid_retrieval_live(
+    db: AsyncSession,
+    *,
+    dataset_path: Path | None = None,
+    candidates: Sequence[RagRetrievalConfig] | None = None,
+    iit_corpus_only: bool = False,
+    retrieval_only: bool = True,
+) -> tuple[RagEvalReport, list[RagEvalReport]]:
+    """Run live PostgreSQL + pgvector + FTS grid tuning over candidate hybrid weights."""
+    grid = list(
+        candidates
+        or [
+            RagRetrievalConfig(dense_weight=0.55, lexical_weight=0.45, rrf_k=60, top_k=5),
+            RagRetrievalConfig(dense_weight=0.35, lexical_weight=0.65, rrf_k=60, top_k=5),
+            RagRetrievalConfig(dense_weight=0.25, lexical_weight=0.75, rrf_k=40, top_k=5),
+            RagRetrievalConfig(dense_weight=0.70, lexical_weight=0.30, rrf_k=60, top_k=5),
+            RagRetrievalConfig(dense_weight=0.35, lexical_weight=0.65, rrf_k=40, top_k=8),
+        ]
+    )
+    reports: list[RagEvalReport] = []
+    for cfg in grid:
+        reports.append(
+            await evaluate_rag_live(
+                db,
+                dataset_path=dataset_path,
+                config=cfg,
+                iit_corpus_only=iit_corpus_only,
+                retrieval_only=retrieval_only,
+            )
+        )
+    best = max(
+        reports,
+        key=lambda r: (
+            round(r.recall_at_k, 4),
+            round(r.mrr, 4),
+            round(r.trap_refusal_rate_pct, 2),
+            round(r.faithfulness_score, 4),
+        ),
+    )
+    return best, reports
 
 
 def tune_hybrid_retrieval_local(

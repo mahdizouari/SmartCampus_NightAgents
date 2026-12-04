@@ -74,16 +74,12 @@ _BOILERPLATE_ANCHOR_TERMS: frozenset[str] = frozenset(
         "conditions",
         "montant",
         "combien",
-        "formation",
-        "formations",
-        "licence",
-        "licences",
+        "mensuel",
+        "mensuelle",
         "universitaire",
         "prive",
         "privee",
         "partenaire",
-        "etude",
-        "etudes",
         "2025",
         "2026",
         "2027",
@@ -192,11 +188,16 @@ def has_sufficient_concept_grounding(
     substantive_matched = [
         term for term in top_hit.matched_terms if term not in _BOILERPLATE_ANCHOR_TERMS
     ]
+    query_substantive_groups = [
+        grp
+        for grp in prepared.concept_groups
+        if not all(tok in _BOILERPLATE_ANCHOR_TERMS for tok in grp)
+    ]
 
-    # Reject boilerplate-only low-coverage overlaps (e.g. only 'tarif' + 'iit' on an
-    # unindexed Mars parking query) without falsely refusing cross-lingual Arabic/Derja
-    # or long multi-clause queries that matched real substantive domain concepts.
-    if not substantive_matched and coverage <= 0.45:
+    # Reject boilerplate-only overlaps whenever the query asked about substantive
+    # concepts that did not match at all (e.g. 'loyer' / 'chambres' / 'foyer' where
+    # only 'iit' + 'universitaire' + 'prive' + '2026' matched), or when coverage is low.
+    if not substantive_matched and (query_substantive_groups or coverage <= 0.45):
         return False
     return True
 
@@ -431,6 +432,10 @@ async def answer_rag_question(
     *,
     actor_stage: ActorStage = "VISITOR",
     reranker: RerankCallable | None = None,
+    precomputed_retrieval: HybridSearchResponse | None = None,
+    dense_weight: float | None = None,
+    lexical_weight: float | None = None,
+    rrf_k: int | None = None,
 ) -> RagAskResponse:
     """Execute the end-to-end grounded RAG Q&A pipeline for `1.2_Librarian` (SA-63)."""
     started = time.perf_counter()
@@ -480,17 +485,23 @@ async def answer_rag_question(
         )
 
     # 3. Hybrid RAG retrieval (pgvector + PostgreSQL FTS + RRF + optional reranker + CRAG)
-    retrieval = await rag_retrieval_service.search_knowledge_base(
-        db,
-        query=payload.question,
-        campus_scope=payload.campus_scope,
-        category=payload.category,
-        top_k=payload.top_k,
-        min_score=payload.min_score,
-        include_nau_common=payload.include_nau_common,
-        enable_rerank=payload.enable_rerank,
-        reranker=reranker,
-    )
+    if precomputed_retrieval is not None:
+        retrieval = precomputed_retrieval
+    else:
+        retrieval = await rag_retrieval_service.search_knowledge_base(
+            db,
+            query=payload.question,
+            campus_scope=payload.campus_scope,
+            category=payload.category,
+            top_k=payload.top_k,
+            min_score=payload.min_score,
+            include_nau_common=payload.include_nau_common,
+            dense_weight=dense_weight,
+            lexical_weight=lexical_weight,
+            rrf_k=rrf_k,
+            enable_rerank=payload.enable_rerank,
+            reranker=reranker,
+        )
 
     # 4. CRAG zero-hallucination NO_MATCH refusal (zero LLM call)
     if (
