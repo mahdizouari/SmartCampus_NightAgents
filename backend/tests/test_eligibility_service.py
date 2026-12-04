@@ -395,6 +395,129 @@ def test_normalize_subject_name_prevents_substring_false_matches() -> None:
     assert normalize_subject_name("Dessin Architectural") == "ARTS"
 
 
+def test_normalize_bac_section_arabic_derja_and_arabizi() -> None:
+    assert normalize_bac_section("باك رياضيات") == "MATH"
+    assert normalize_bac_section("بكالوريا علوم تجريبية") == "SCIENCES_EXP"
+    assert normalize_bac_section("باك إعلامية") == "INFORMATIQUE"
+    assert normalize_bac_section("باك اقتصاد وتصرف") == "ECONOMIE_GESTION"
+    assert normalize_bac_section("باك تقنية") == "TECHNIQUE"
+    assert normalize_bac_section("باك آداب") == "LETTRES"
+    assert normalize_bac_section("باك رياضة") == "SPORT"
+    assert normalize_bac_section("bac 3loum") == "SCIENCES_EXP"
+    assert normalize_bac_section("bac e3lamiya") == "INFORMATIQUE"
+    assert normalize_bac_section("bac i9tisad") == "ECONOMIE_GESTION"
+    assert normalize_bac_section("bac riyadhiyet") == "MATH"
+
+
+def test_normalize_subject_name_arabic_derja_and_arabizi() -> None:
+    assert normalize_subject_name("رياضيات") == "MATH"
+    assert normalize_subject_name("الرياضيات") == "MATH"
+    assert normalize_subject_name("فيزياء") == "PHYSICS"
+    assert normalize_subject_name("إعلامية") == "CS"
+    assert normalize_subject_name("برمجة") == "CS"
+    assert normalize_subject_name("ذكاء اصطناعي") == "CS"
+    assert normalize_subject_name("اقتصاد") == "ECONOMICS"
+    assert normalize_subject_name("تصرف") == "MANAGEMENT"
+    assert normalize_subject_name("تحليل مالي") == "MANAGEMENT"
+    assert normalize_subject_name("هندسة معمارية") == "ARTS"
+    assert normalize_subject_name("barmaja") == "CS"
+    assert normalize_subject_name("maliya") == "MANAGEMENT"
+    assert normalize_subject_name("i9tisad") == "ECONOMICS"
+
+
+@pytest.mark.asyncio
+async def test_arabic_derja_and_arabizi_full_evaluation_preserves_unicode() -> None:
+    db = InMemoryEligibilitySession()
+
+    # 1. Arabic-script profile with definite-article and indefinite interests
+    ar_resp = await evaluate_eligibility_and_compatibility(
+        db,
+        EligibilityEvaluationRequest(
+            current_diploma_level="باك",
+            bac_section="باك رياضيات",
+            general_average=15.5,
+            subjects=[
+                SubjectGradeInput(subject_name="رياضيات", grade=17.5, coefficient=4),
+                SubjectGradeInput(subject_name="إعلامية", grade=18.0, coefficient=2),
+            ],
+            interests=["الذكاء الاصطناعي", "برمجة"],
+            top_n=3,
+        ),
+    )
+    assert ar_resp.overall_status == "ELIGIBLE"
+    assert ar_resp.normalized_bac_section == "MATH"
+    assert ar_resp.normalized_entry_track == "bac"
+    top_codes = [r.program_code for r in ar_resp.recommendations]
+    assert "IIT-ING-DSIA" in top_codes
+    assert "IIT-ING-GLID" in top_codes
+    dsia_rec = next(r for r in ar_resp.recommendations if r.program_code == "IIT-ING-DSIA")
+    interest_crit = next(c for c in dsia_rec.score_breakdown if c.criterion == "domain_interests")
+    assert interest_crit.raw_score >= 60.0
+    assert {m.normalized_subject for m in dsia_rec.subject_matches} == {"MATH", "CS"}
+
+    # 2. Arabizi profile for Business/Finance
+    arabizi_resp = await evaluate_eligibility_and_compatibility(
+        db,
+        EligibilityEvaluationRequest(
+            current_diploma_level="BAC",
+            bac_section="bac i9tisad",
+            general_average=14.5,
+            subjects=[
+                SubjectGradeInput(subject_name="maliya", grade=16.5, coefficient=3),
+                SubjectGradeInput(subject_name="i9tisad", grade=15.5, coefficient=3),
+            ],
+            interests=["maliya", "a3mal"],
+            top_n=3,
+        ),
+    )
+    assert arabizi_resp.normalized_bac_section == "ECONOMIE_GESTION"
+    assert {r.program_code for r in arabizi_resp.recommendations[:2]} == {
+        "ISB-LIC-FINANCE",
+        "ISB-LIC-BUSINESS",
+    }
+
+
+@pytest.mark.asyncio
+async def test_l1_and_l2_students_are_not_misclassified_as_bac_plus_3() -> None:
+    db = InMemoryEligibilitySession()
+
+    # 1. L1 student without explicit entry_track -> routed to 'bac', INELIGIBLE for Bac+3 tracks
+    l1_resp = await evaluate_eligibility_and_compatibility(
+        db,
+        EligibilityEvaluationRequest(
+            current_diploma_level="L1",
+            bac_section="Bac Mathématiques",
+            diploma_specialty="Licence Informatique",
+            general_average=14.0,
+        ),
+    )
+    l1_verdicts = {g.program_code: g.verdict for g in l1_resp.gatekeeper_results}
+    assert l1_resp.normalized_entry_track == "bac"
+    assert l1_verdicts["ISB-MASTER-MGMT"] == "INELIGIBLE"
+    assert l1_verdicts["ISA-ARCHI-2"] == "INELIGIBLE"
+    assert l1_verdicts["IIT-ING-GLID"] == "ELIGIBLE"
+
+    # 2. L2 student explicitly requesting entry_track="passerelle" or "licence" -> INELIGIBLE
+    for forced_track in ("passerelle", "licence"):
+        l2_resp = await evaluate_eligibility_and_compatibility(
+            db,
+            EligibilityEvaluationRequest(
+                entry_track=forced_track,
+                current_diploma_level="L2",
+                diploma_specialty="Licence Informatique",
+                general_average=15.0,
+                target_program_codes=["IIT-ING-GLID", "ISB-MASTER-MGMT", "ISA-ARCHI-2"],
+            ),
+        )
+        assert l2_resp.overall_status == "INELIGIBLE"
+        assert l2_resp.recommendations == []
+        for gk in l2_resp.gatekeeper_results:
+            assert gk.verdict == "INELIGIBLE"
+            assert any(
+                c.rule_name == "min_degree_level" and c.passed is False for c in gk.rule_checks
+            )
+
+
 def test_parse_allowed_bac_sections_matches_seeded_catalog() -> None:
     assert set(parse_allowed_bac_sections("Baccalauréat Mathématiques / Sciences / Info")) == {
         "MATH",
@@ -905,6 +1028,8 @@ def test_endpoint_anonymous_visitor_give_or_keep_and_401_on_candidate_id() -> No
 def test_endpoint_student_hydration_and_anti_idor_and_responsable_school_scope() -> None:
     own_cand_id = uuid.uuid4()
     other_cand_id = uuid.uuid4()
+    unassigned_cand_id = uuid.uuid4()
+    unknown_cand_id = uuid.uuid4()
 
     own_cand = Candidate(
         id=own_cand_id,
@@ -922,12 +1047,21 @@ def test_endpoint_student_hydration_and_anti_idor_and_responsable_school_scope()
         school_target="isb",
         owner="JARVIS",
     )
+    unassigned_cand = Candidate(
+        id=unassigned_cand_id,
+        candidate_number="NAU-2026-0003",
+        email="etudiant.unassigned@test.tn",
+        status="AUTHENTICATED",
+        school_target=None,
+        owner="JARVIS",
+    )
+    # Mirror seed_db.py CAND-2026-0001 singular {"interet": "IA"} format
     own_profile = CandidateProfile(
         candidate_id=own_cand_id,
         current_education_level="BAC",
         current_specialty="Bac Mathématiques",
         declared_overall_avg=Decimal("15.25"),
-        facts={"bac_section": "Bac Mathématiques", "interests": ["ia", "logiciel"]},
+        facts={"bac_section": "Bac Mathématiques", "interet": "IA"},
     )
     own_grades = [
         DeclaredGrade(
@@ -953,7 +1087,7 @@ def test_endpoint_student_hydration_and_anti_idor_and_responsable_school_scope()
     ]
 
     fake_db = InMemoryEligibilitySession(
-        candidates=[own_cand, other_cand],
+        candidates=[own_cand, other_cand, unassigned_cand],
         profiles=[own_profile],
         grades=own_grades,
     )
@@ -973,10 +1107,18 @@ def test_endpoint_student_hydration_and_anti_idor_and_responsable_school_scope()
         role="responsable",
         school_scope=None,
     )
+    admin_token = create_access_token(
+        account_id=str(uuid.uuid4()),
+        role="admin",
+    )
+    rh_token = create_access_token(
+        account_id=str(uuid.uuid4()),
+        role="rh",
+    )
 
     try:
         with _make_test_client_with_db(fake_db) as test_client:
-            # 1. Student accessing own candidate_id hydrates profile & VLM grades from DB
+            # 1. Student accessing own candidate_id hydrates profile, VLM grades & singular interet
             ok_resp = test_client.post(
                 "/api/v1/orientation/evaluate-eligibility",
                 headers={"Authorization": f"Bearer {student_token}"},
@@ -988,10 +1130,13 @@ def test_endpoint_student_hydration_and_anti_idor_and_responsable_school_scope()
             assert body["normalized_bac_section"] == "MATH"
             assert body["evaluated_average"] == 15.25
             assert len(body["recommendations"]) == 3
-            assert any(
-                r["program_code"] in {"IIT-ING-DSIA", "IIT-ING-GLID"}
-                for r in body["recommendations"]
+            dsia_rec = next(
+                r for r in body["recommendations"] if r["program_code"] == "IIT-ING-DSIA"
             )
+            interest_crit = next(
+                c for c in dsia_rec["score_breakdown"] if c["criterion"] == "domain_interests"
+            )
+            assert interest_crit["raw_score"] >= 90.0
 
             # 2. Student attempting cross-candidate IDOR -> 403 Forbidden
             idor_resp = test_client.post(
@@ -1001,15 +1146,31 @@ def test_endpoint_student_hydration_and_anti_idor_and_responsable_school_scope()
             )
             assert idor_resp.status_code == 403
 
-            # 3. Responsable scoped to IIT accessing IIT candidate -> 200 OK
+            # 3. Responsable scoped to IIT accessing IIT candidate with school_scope="all"
+            #    is constrained strictly to IIT programs (9 programs, all iit)
             staff_ok = test_client.post(
                 "/api/v1/orientation/evaluate-eligibility",
                 headers={"Authorization": f"Bearer {resp_iit_token}"},
-                json={"candidate_id": str(own_cand_id), "school_scope": "iit"},
+                json={"candidate_id": str(own_cand_id), "school_scope": "all"},
             )
             assert staff_ok.status_code == 200
+            staff_body = staff_ok.json()
+            assert staff_body["total_programs_evaluated"] == 9
+            assert all(g["school_code"] == "iit" for g in staff_body["gatekeeper_results"])
 
-            # 4. Responsable scoped to IIT accessing ISB candidate -> 403 Forbidden
+            # 4. Responsable scoped to IIT requesting school_scope="isb" -> 403 Forbidden
+            staff_cross_scope = test_client.post(
+                "/api/v1/orientation/evaluate-eligibility",
+                headers={"Authorization": f"Bearer {resp_iit_token}"},
+                json={
+                    "bac_section": "Bac Mathématiques",
+                    "general_average": 14.0,
+                    "school_scope": "isb",
+                },
+            )
+            assert staff_cross_scope.status_code == 403
+
+            # 5. Responsable scoped to IIT accessing ISB candidate -> 403 Forbidden
             staff_cross = test_client.post(
                 "/api/v1/orientation/evaluate-eligibility",
                 headers={"Authorization": f"Bearer {resp_iit_token}"},
@@ -1017,12 +1178,29 @@ def test_endpoint_student_hydration_and_anti_idor_and_responsable_school_scope()
             )
             assert staff_cross.status_code == 403
 
-            # 5. Responsable missing school_scope fails closed -> 403 Forbidden
+            # 6. Fail-closed: Responsable accessing unassigned candidate (school_target=None) -> 403
+            staff_unassigned = test_client.post(
+                "/api/v1/orientation/evaluate-eligibility",
+                headers={"Authorization": f"Bearer {resp_iit_token}"},
+                json={"candidate_id": str(unassigned_cand_id)},
+            )
+            assert staff_unassigned.status_code == 403
+
+            # 7. Responsable missing school_scope fails closed -> 403 Forbidden
             staff_no_scope = test_client.post(
                 "/api/v1/orientation/evaluate-eligibility",
                 headers={"Authorization": f"Bearer {resp_no_scope_token}"},
                 json={"candidate_id": str(own_cand_id)},
             )
             assert staff_no_scope.status_code == 403
+
+            # 8. Consistent 404 on unknown candidate_id across all staff roles (admin, rh, resp)
+            for token in (admin_token, rh_token, resp_iit_token):
+                not_found = test_client.post(
+                    "/api/v1/orientation/evaluate-eligibility",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"candidate_id": str(unknown_cand_id)},
+                )
+                assert not_found.status_code == 404
     finally:
         app.dependency_overrides.pop(get_db, None)

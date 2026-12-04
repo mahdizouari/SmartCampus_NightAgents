@@ -340,13 +340,79 @@ export type SourceCitation = Citation;
 
 ---
 
-### Module 3 : Orientation & Recommandation Académique (`/orientation` — Contrat Sprint 2)
+### Module 3 : Orientation & Recommandation Académique (`/orientation` — SA-79 Actif)
 
-#### 3.1 `POST /orientation/check-eligibility`
-* **Objectif :** Évaluer l'admissibilité déclarative via le moteur déterministe de règles YAML et `core.program_prerequisite` (`VISION 1.3_Gatekeeper`). Retourne `ELIGIBLE`, `BORDERLINE_TO_CONFIRM` (soumis à confirmation du `Responsable`) ou `INELIGIBLE`.
+#### 3.1 `POST /orientation/evaluate-eligibility` *(Actif — `backend/app/api/v1/endpoints/orientation.py`)*
+* **Objectif :** Exécuter en un seul appel le moteur déterministe de prérequis **`1.3_Gatekeeper`** (lu strictement depuis `core.program` et `core.program_prerequisite`, zéro règle inventée) et le scoring transparent `0–100` **`1.5_Advisor`** (`score_compatibilite()`), en retournant les 2 à 3 meilleures filières recommandées avec décomposition par critère et par matière.
+* **Contrôle d'accès « Give or Keep », Anti-IDOR & Isolation `school_scope` :**
+  * **Visiteur anonyme (`VISITOR`) :** Ouvert sans authentification lorsque les faits académiques sont transmis dans le corps JSON (protégé par `enforce_guest_chat_rate_limit` ; renvoie `401 Unauthorized` si `candidate_id` est fourni sans Bearer JWT).
+  * **Candidat authentifié (`student` / `candidate`) :** Peut hydrater son propre `candidate_id` (`CandidateProfile` + `DeclaredGrade` VLM) ; tout accès croisé vers un autre `candidate_id` renvoie `403 Forbidden`.
+  * **Personnel NAU (`responsable`, `rh`, `admin`, `direction`) :** Renvoie `404 Not Found` de manière homogène sur un `candidate_id` inexistant. Pour `responsable`, l'isolation **`school_scope`** est appliquée en mode **fail-closed** : tout candidat sans `school_target` (`null`) ou ciblant une autre école renvoie `403 Forbidden`, et le paramètre `school_scope` de la requête est contraint à `actor.school_scope` (rejet `403` en cas de ciblage d'une autre école).
+* **Gouvernance HITL :** Les verdicts possibles sont strictement `ELIGIBLE`, `CONDITIONAL_REVIEW` ou `INELIGIBLE` (jamais `ADMITTED`, `WAITLIST` ou `REJECTED`).
+* **Support multilingue :** Normalisation Unicode préservant le français, l'anglais, l'arabe standard, la derja tunisienne (écriture arabe) et l'arabizi pour `bac_section`, `subjects[].subject_name`, `diploma_specialty` et `interests`.
+* **Request Schema (`EligibilityEvaluationRequest`) :**
+```json
+{
+  "candidate_id": null,
+  "entry_track": null,
+  "current_diploma_level": "BAC",
+  "bac_section": "Bac Mathématiques",
+  "diploma_specialty": null,
+  "general_average": 15.5,
+  "subjects": [
+    { "subject_name": "Mathématiques", "grade": 17.5, "grade_scale": 20.0, "coefficient": 4.0 },
+    { "subject_name": "Informatique", "grade": 18.0, "grade_scale": 20.0, "coefficient": 2.0 }
+  ],
+  "interests": ["ia", "logiciel"],
+  "school_scope": "all",
+  "target_program_codes": [],
+  "top_n": 3
+}
+```
+* **Response `200 OK` (`EligibilityEvaluationResponse`) :**
+```json
+{
+  "overall_status": "ELIGIBLE",
+  "normalized_entry_track": "bac",
+  "normalized_bac_section": "MATH",
+  "evaluated_average": 15.5,
+  "total_programs_evaluated": 16,
+  "eligible_count": 14,
+  "conditional_review_count": 0,
+  "ineligible_count": 2,
+  "recommendations": [
+    {
+      "rank": 1,
+      "program_id": "4e8c9d10-1234-4a5b-8c9d-0123456789ab",
+      "program_code": "IIT-LIC-INFO",
+      "program_title": "Licence en Sciences de l'Informatique",
+      "school_code": "iit",
+      "degree_level": "licence",
+      "degree_title": "Licence en Sciences Informatiques",
+      "duration_years": 3,
+      "eligibility_verdict": "ELIGIBLE",
+      "compatibility_score": 87.4,
+      "score_breakdown": [
+        { "criterion": "subject_alignment", "weight": 0.4, "raw_score": 91.5, "weighted_points": 36.6, "detail": "..." },
+        { "criterion": "general_average", "weight": 0.25, "raw_score": 84.25, "weighted_points": 21.06, "detail": "..." },
+        { "criterion": "domain_interests", "weight": 0.25, "raw_score": 79.0, "weighted_points": 19.75, "detail": "..." },
+        { "criterion": "eligibility_alignment", "weight": 0.1, "raw_score": 100.0, "weighted_points": 10.0, "detail": "..." }
+      ],
+      "subject_matches": [
+        { "subject_name": "Mathématiques", "normalized_subject": "MATH", "grade_out_of_20": 17.5, "effective_weight": 6.25, "relevant_to_program": true }
+      ],
+      "explanation": "Score de compatibilité 87.4/100 (ELIGIBLE)...",
+      "source_document": "https://iit.tn/test/procedure-et-frais-dinscription/"
+    }
+  ],
+  "gatekeeper_results": [],
+  "missing_profile_fields": [],
+  "hitl_notice": "Pré-évaluation indicative générée à partir des règles officielles du catalogue NAU (1.3_Gatekeeper & 1.5_Advisor). La décision finale d'admission (ADMITTED / WAITLIST / REJECTED) appartient exclusivement au NAU Responsable humain."
+}
+```
 
-#### 3.2 `POST /orientation/recommend`
-* **Objectif :** Calculer `score_compatibilite()` (exclusivement à partir des résultats académiques et intérêts déclarés) et renvoyer 2 à 3 parcours comparés avec citations issues de `knowledge.chunks` (`VISION 1.5_Advisor`).
+#### 3.2 Routes de compatibilité héritées *(Contrat historique)*
+* Les routes distinctes `POST /orientation/check-eligibility` et `POST /orientation/recommend` initialement prévues dans le schéma v2 sont unifiées par **`POST /orientation/evaluate-eligibility`** (`SA-79`), qui expose simultanément `gatekeeper_results[]` (`1.3_Gatekeeper`) et `recommendations[]` (`1.5_Advisor`).
 
 ---
 

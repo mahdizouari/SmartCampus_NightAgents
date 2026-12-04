@@ -113,102 +113,249 @@ _DOMAIN_SUBJECT_WEIGHTS: dict[str, dict[str, float]] = {
     },
 }
 
-# Bilingual interest keyword dictionary (strictly lexical matching against official catalog text)
+# Multilingual interest keyword dictionary (FR / EN / Arabic / Derja / Arabizi -> catalog terms)
+_IA_TERMS: tuple[str, ...] = (
+    "intelligence artificielle",
+    "ia",
+    "ai",
+    "machine learning",
+    "deep learning",
+    "dsia",
+    "sdia",
+    "data",
+)
+_DATA_TERMS: tuple[str, ...] = (
+    "data",
+    "donnees",
+    "dsia",
+    "sdia",
+    "decisionnelle",
+    "analytics",
+    "statistique",
+)
+_LOGICIEL_TERMS: tuple[str, ...] = (
+    "logiciel",
+    "glid",
+    "developpement",
+    "programmation",
+    "web",
+    "mobile",
+    "applicative",
+    "application",
+)
+_INFO_TERMS: tuple[str, ...] = (
+    "informatique",
+    "logiciel",
+    "glid",
+    "arsi",
+    "dsia",
+    "sdia",
+    "systemes",
+)
+_RESEAUX_TERMS: tuple[str, ...] = (
+    "reseaux",
+    "arsi",
+    "cloud",
+    "systemes",
+    "infrastructure",
+    "cybersecurite",
+    "securite",
+)
+_MECA_TERMS: tuple[str, ...] = ("mecanique", "cao", "mecatronique", "robotique", "fabrication")
+_INDUS_TERMS: tuple[str, ...] = (
+    "industriel",
+    "logistique",
+    "supply chain",
+    "lean",
+    "industrie",
+    "optimisation",
+)
+_ENER_TERMS: tuple[str, ...] = (
+    "energetique",
+    "energie",
+    "renouvelables",
+    "solaire",
+    "thermique",
+    "environnement",
+)
+_CIVIL_TERMS: tuple[str, ...] = (
+    "civil",
+    "batiment",
+    "btp",
+    "structures",
+    "geotechnique",
+    "bim",
+    "infrastructures",
+)
+_PREPA_TERMS: tuple[str, ...] = (
+    "prepa",
+    "preparatoire",
+    "mathematiques",
+    "physique",
+    "scientifique",
+)
+_BUSINESS_TERMS: tuple[str, ...] = (
+    "business",
+    "affaires",
+    "management",
+    "entreprise",
+    "entrepreneuriat",
+    "strategie",
+)
+_MGMT_TERMS: tuple[str, ...] = (
+    "management",
+    "gestion",
+    "affaires",
+    "entreprise",
+    "strategie",
+    "leadership",
+)
+_FINANCE_TERMS: tuple[str, ...] = (
+    "finance",
+    "comptabilite",
+    "audit",
+    "fiscalite",
+    "boursiers",
+    "analyse financiere",
+)
+_MARKETING_TERMS: tuple[str, ...] = (
+    "marketing",
+    "digital",
+    "communication",
+    "seo",
+    "brand",
+    "commerce",
+    "reseaux sociaux",
+)
+_ARCHI_TERMS: tuple[str, ...] = (
+    "architecture",
+    "architecte",
+    "urbanisme",
+    "bioclimatique",
+    "patrimoine",
+    "espace",
+)
+_DESIGN_TERMS: tuple[str, ...] = (
+    "design",
+    "interieur",
+    "amenagement",
+    "mobilier",
+    "3d",
+    "espace",
+    "artistique",
+)
+
 _INTEREST_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "ia": (
-        "intelligence artificielle",
-        "ia",
-        "ai",
-        "machine learning",
-        "deep learning",
-        "dsia",
-        "sdia",
-        "data",
-    ),
-    "ai": (
-        "intelligence artificielle",
-        "ia",
-        "ai",
-        "machine learning",
-        "deep learning",
-        "dsia",
-        "sdia",
-        "data",
-    ),
-    "data": ("data", "donnees", "dsia", "sdia", "decisionnelle", "analytics", "statistique"),
-    "logiciel": (
-        "logiciel",
-        "glid",
-        "developpement",
-        "programmation",
-        "web",
-        "mobile",
-        "applicative",
-        "application",
-    ),
-    "software": ("logiciel", "glid", "developpement", "programmation", "software"),
-    "informatique": ("informatique", "logiciel", "glid", "arsi", "dsia", "sdia", "systemes"),
-    "info": ("informatique", "logiciel", "glid", "arsi", "dsia", "sdia"),
-    "reseaux": (
-        "reseaux",
-        "arsi",
-        "cloud",
-        "systemes",
-        "infrastructure",
-        "cybersecurite",
-        "securite",
-    ),
+    # French & English
+    "ia": _IA_TERMS,
+    "ai": _IA_TERMS,
+    "intelligence artificielle": _IA_TERMS,
+    "data": _DATA_TERMS,
+    "logiciel": _LOGICIEL_TERMS,
+    "software": _LOGICIEL_TERMS,
+    "developpement": _LOGICIEL_TERMS,
+    "programmation": _LOGICIEL_TERMS,
+    "coding": _LOGICIEL_TERMS,
+    "dev": _LOGICIEL_TERMS,
+    "informatique": _INFO_TERMS,
+    "info": _INFO_TERMS,
+    "reseaux": _RESEAUX_TERMS,
     "cybersecurite": ("cybersecurite", "securite", "reseaux", "arsi", "systemes"),
     "security": ("cybersecurite", "securite", "reseaux", "arsi"),
-    "mecanique": ("mecanique", "cao", "mecatronique", "robotique", "fabrication"),
-    "industriel": ("industriel", "logistique", "supply chain", "lean", "industrie", "optimisation"),
-    "energetique": (
-        "energetique",
-        "energie",
-        "renouvelables",
-        "solaire",
-        "thermique",
-        "environnement",
-    ),
-    "civil": ("civil", "batiment", "btp", "structures", "geotechnique", "bim", "infrastructures"),
-    "prepa": ("prepa", "preparatoire", "mathematiques", "physique", "scientifique"),
-    "business": (
-        "business",
-        "affaires",
-        "management",
-        "entreprise",
-        "entrepreneuriat",
-        "strategie",
-    ),
-    "management": ("management", "gestion", "affaires", "entreprise", "strategie", "leadership"),
+    "cyber": _RESEAUX_TERMS,
+    "mecanique": _MECA_TERMS,
+    "industriel": _INDUS_TERMS,
+    "energetique": _ENER_TERMS,
+    "civil": _CIVIL_TERMS,
+    "prepa": _PREPA_TERMS,
+    "business": _BUSINESS_TERMS,
+    "management": _MGMT_TERMS,
     "gestion": ("gestion", "management", "finance", "comptabilite", "entreprise", "affaires"),
-    "finance": (
-        "finance",
-        "comptabilite",
-        "audit",
-        "fiscalite",
-        "boursiers",
-        "analyse financiere",
-    ),
-    "marketing": (
-        "marketing",
-        "digital",
-        "communication",
-        "seo",
-        "brand",
-        "commerce",
-        "reseaux sociaux",
-    ),
-    "architecture": (
-        "architecture",
-        "architecte",
-        "urbanisme",
-        "bioclimatique",
-        "patrimoine",
-        "espace",
-    ),
-    "design": ("design", "interieur", "amenagement", "mobilier", "3d", "espace", "artistique"),
+    "finance": _FINANCE_TERMS,
+    "marketing": _MARKETING_TERMS,
+    "architecture": _ARCHI_TERMS,
+    "archi": _ARCHI_TERMS,
+    "design": _DESIGN_TERMS,
+    # Modern Standard Arabic & Tunisian Derja (folded: أإآٱ->ا, ى->ي, ة->ه)
+    "ذكاء اصطناعي": _IA_TERMS,
+    "ذكا اصطناعي": _IA_TERMS,
+    "علم البيانات": _DATA_TERMS,
+    "بيانات": _DATA_TERMS,
+    "داتا": _DATA_TERMS,
+    "برمجه": _LOGICIEL_TERMS,
+    "تطوير البرمجيات": _LOGICIEL_TERMS,
+    "هندسه برمجيات": _LOGICIEL_TERMS,
+    "ديفلوبمون": _LOGICIEL_TERMS,
+    "اعلاميه": _INFO_TERMS,
+    "انفورماتيك": _INFO_TERMS,
+    "كمبيوتر": _INFO_TERMS,
+    "شبكات": _RESEAUX_TERMS,
+    "امن سيبراني": _RESEAUX_TERMS,
+    "ميكانيك": _MECA_TERMS,
+    "روبوتيك": _MECA_TERMS,
+    "صناعي": _INDUS_TERMS,
+    "لوجستيك": _INDUS_TERMS,
+    "طاقه": _ENER_TERMS,
+    "طاقات متجدده": _ENER_TERMS,
+    "مدني": _CIVIL_TERMS,
+    "بناء": _CIVIL_TERMS,
+    "تحضيري": _PREPA_TERMS,
+    "بريبا": _PREPA_TERMS,
+    "اعمال": _BUSINESS_TERMS,
+    "اداره اعمال": _BUSINESS_TERMS,
+    "بيزنس": _BUSINESS_TERMS,
+    "اداره": _MGMT_TERMS,
+    "تصرف": _MGMT_TERMS,
+    "تسيير": _MGMT_TERMS,
+    "ماليه": _FINANCE_TERMS,
+    "محاسبه": _FINANCE_TERMS,
+    "بنوك": _FINANCE_TERMS,
+    "تسويق": _MARKETING_TERMS,
+    "ماركتينغ": _MARKETING_TERMS,
+    "عماره": _ARCHI_TERMS,
+    "هندسه معماريه": _ARCHI_TERMS,
+    "معمار": _ARCHI_TERMS,
+    "تصميم": _DESIGN_TERMS,
+    "تصميم داخلي": _DESIGN_TERMS,
+    "ديكور": _DESIGN_TERMS,
+    "ديزاين": _DESIGN_TERMS,
+    # Tunisian Arabizi aliases
+    "dhaka2 istina3i": _IA_TERMS,
+    "thaka2 istina3i": _IA_TERMS,
+    "bayanet": _DATA_TERMS,
+    "barmaja": _LOGICIEL_TERMS,
+    "e3lamiya": _INFO_TERMS,
+    "i3lamiya": _INFO_TERMS,
+    "informatik": _INFO_TERMS,
+    "chabaket": _RESEAUX_TERMS,
+    "ta9a": _ENER_TERMS,
+    "bina2": _CIVIL_TERMS,
+    "tahdhiri": _PREPA_TERMS,
+    "a3mal": _BUSINESS_TERMS,
+    "idaret a3mal": _BUSINESS_TERMS,
+    "tasarof": _MGMT_TERMS,
+    "maliya": _FINANCE_TERMS,
+    "mouhasba": _FINANCE_TERMS,
+    "taswi9": _MARKETING_TERMS,
+    "taswik": _MARKETING_TERMS,
+    "3imara": _ARCHI_TERMS,
+    "mi3mariya": _ARCHI_TERMS,
+    "tasmim": _DESIGN_TERMS,
 }
+
+_ARABIC_CHAR_MAP = str.maketrans(
+    {
+        "أ": "ا",
+        "إ": "ا",
+        "آ": "ا",
+        "ٱ": "ا",
+        "ى": "ي",
+        "ة": "ه",
+        "ؤ": "و",
+        "ئ": "ي",
+        "\u0640": "",
+    }
+)
 
 _VERDICT_PRIORITY: dict[EligibilityVerdict, int] = {
     "ELIGIBLE": 3,
@@ -222,53 +369,198 @@ _VERDICT_PRIORITY: dict[EligibilityVerdict, int] = {
 # ---------------------------------------------------------------------------
 
 
+def _contains_arabic(text: str) -> bool:
+    return any("\u0600" <= ch <= "\u06ff" for ch in text)
+
+
 def _fold_text(value: str | None) -> str:
-    """Lowercase ASCII-folded normalization for accent- and punctuation-insensitive matching."""
+    """Lowercase normalization preserving Arabic & Latin letters while stripping combining marks."""
     if not value:
         return ""
     decomposed = unicodedata.normalize("NFKD", value)
-    ascii_only = decomposed.encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"\s+", " ", ascii_only.lower()).strip()
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    normalized = stripped.translate(_ARABIC_CHAR_MAP)
+    return re.sub(r"\s+", " ", normalized.lower()).strip()
 
 
 def _keyword_matches(keyword: str, haystack: str) -> bool:
     kw = _fold_text(keyword)
     if not kw:
         return False
+    if _contains_arabic(kw):
+        # Arabic words often carry prefixes like "ال" or "و"; substring matching handles them
+        if " " in kw or len(kw) >= 3:
+            return kw in haystack
+        return re.search(rf"\b{re.escape(kw)}\b", haystack) is not None
     if " " in kw:
         return kw in haystack
     return re.search(rf"\b{re.escape(kw)}\b", haystack) is not None
 
 
+def _strip_arabic_definite_article(text: str) -> str:
+    """Remove Arabic definite article prefix 'ال' on tokens of length >= 5 for phrase matching."""
+    tokens = text.split()
+    cleaned = [tok[2:] if tok.startswith("ال") and len(tok) >= 5 else tok for tok in tokens]
+    return " ".join(cleaned)
+
+
+def _resolve_interest_keywords(folded_interest: str) -> tuple[str, ...]:
+    """Expand a FR/EN/Arabic/Derja/Arabizi interest string into official catalog keywords."""
+    if folded_interest in _INTEREST_KEYWORDS:
+        return _INTEREST_KEYWORDS[folded_interest]
+
+    de_articled = (
+        _strip_arabic_definite_article(folded_interest)
+        if _contains_arabic(folded_interest)
+        else folded_interest
+    )
+    if de_articled in _INTEREST_KEYWORDS:
+        return _INTEREST_KEYWORDS[de_articled]
+
+    expanded: list[str] = []
+    for alias, terms in _INTEREST_KEYWORDS.items():
+        alias_norm = (
+            _strip_arabic_definite_article(alias) if _contains_arabic(alias) else alias
+        )
+        if _keyword_matches(alias, folded_interest) or (
+            alias_norm != alias and _keyword_matches(alias_norm, de_articled)
+        ) or _keyword_matches(alias, de_articled):
+            for term in terms:
+                if term not in expanded:
+                    expanded.append(term)
+    return tuple(expanded) if expanded else (folded_interest,)
+
+
 def normalize_bac_section(raw_section: str | None) -> str | None:
-    """Normalize a Tunisian Bac section name (FR/EN/Derja) to a canonical section code."""
+    """Normalize a Tunisian Bac section (FR/EN/Arabic/Derja/Arabizi) to a canonical code."""
     folded = _fold_text(raw_section)
     if not folded:
         return None
-    if any(k in folded for k in ("info", "informatique", "sc info", "sc. info")):
+    if any(
+        k in folded
+        for k in (
+            "info",
+            "informatique",
+            "sc info",
+            "sc. info",
+            "اعلاميه",
+            "انفورماتيك",
+            "e3lamiya",
+            "i3lamiya",
+            "informatik",
+        )
+    ):
         return "INFORMATIQUE"
-    if any(k in folded for k in ("eco", "gestion", "economie", "commerce")):
+    if any(
+        k in folded
+        for k in (
+            "eco",
+            "gestion",
+            "economie",
+            "commerce",
+            "اقتصاد",
+            "تصرف",
+            "تسيير",
+            "i9tisad",
+            "iktisad",
+            "tasarof",
+        )
+    ):
         return "ECONOMIE_GESTION"
-    if any(k in folded for k in ("tech", "technique", "technologie")):
+    if any(
+        k in folded
+        for k in (
+            "tech",
+            "technique",
+            "technologie",
+            "تقنيه",
+            "تكنولوجيا",
+            "تكنيك",
+            "ti9niya",
+            "tikniya",
+        )
+    ):
         return "TECHNIQUE"
-    if any(k in folded for k in ("math", "mathematique", "maths")) or folded == "m":
+    if (
+        any(
+            k in folded
+            for k in (
+                "math",
+                "mathematique",
+                "maths",
+                "رياضيات",
+                "riyadhiyat",
+                "riyadhiyet",
+                "riadhiet",
+            )
+        )
+        or _keyword_matches("مات", folded)
+        or folded in ("m", "bac m")
+    ):
         return "MATH"
-    if any(k in folded for k in ("science", "exp", "svt", "scientifique")):
+    if any(
+        k in folded
+        for k in (
+            "science",
+            "exp",
+            "svt",
+            "scientifique",
+            "علوم",
+            "تجريبيه",
+            "سيونس",
+            "3loum",
+            "3ouloum",
+        )
+    ):
         return "SCIENCES_EXP"
-    if any(k in folded for k in ("lettre", "litteraire", "arts")):
+    if any(
+        k in folded for k in ("lettre", "litteraire", "arts", "اداب", "ادب", "adab", "edeb")
+    ):
         return "LETTRES"
-    if "sport" in folded:
+    if any(k in folded for k in ("sport", "رياضه", "سبور", "riyadha")):
         return "SPORT"
     return "OTHER"
 
 
 def normalize_subject_name(raw_subject: str) -> str:
-    """Normalize an academic subject label into a canonical subject category."""
+    """Normalize an academic subject label (FR/EN/Arabic/Derja/Arabizi) to a canonical category."""
     folded = _fold_text(raw_subject)
-    if any(k in folded for k in ("math", "algebre", "analyse", "probabilite", "statistique")):
-        if "analyse financiere" not in folded:
+    if (
+        any(
+            k in folded
+            for k in (
+                "math",
+                "algebre",
+                "analyse",
+                "probabilite",
+                "statistique",
+                "رياضيات",
+                "جبر",
+                "تحليل",
+                "احصاء",
+                "riyadhiyat",
+                "riadhiet",
+            )
+        )
+        or _keyword_matches("مات", folded)
+    ):
+        if "analyse financiere" not in folded and "تحليل مالي" not in folded:
             return "MATH"
-    if any(k in folded for k in ("physique", "chimie", "mecanique", "thermodynamique", "optique")):
+    if any(
+        k in folded
+        for k in (
+            "physique",
+            "chimie",
+            "mecanique",
+            "thermodynamique",
+            "optique",
+            "فيزياء",
+            "كيمياء",
+            "فيزيك",
+            "ميكانيك",
+            "fizik",
+        )
+    ):
         return "PHYSICS"
     if any(
         k in folded
@@ -283,33 +575,142 @@ def normalize_subject_name(raw_subject: str) -> str:
             "python",
             "java",
             "intelligence artificielle",
+            "اعلاميه",
+            "برمجه",
+            "خوارزميات",
+            "قواعد بيانات",
+            "قواعد البيانات",
+            "شبكات",
+            "ذكاء اصطناعي",
+            "انفورماتيك",
+            "barmaja",
+            "e3lamiya",
+            "i3lamiya",
         )
     ) or any(
         _keyword_matches(tok, folded) for tok in ("info", "bdd", "web", "sti", "ia", "ai", "data")
     ):
         return "CS"
-    if any(k in folded for k in ("economie", "macro", "micro")) or _keyword_matches("eco", folded):
+    if any(
+        k in folded for k in ("economie", "macro", "micro", "اقتصاد", "i9tisad", "iktisad")
+    ) or _keyword_matches("eco", folded):
         return "ECONOMICS"
     if any(
         k in folded
-        for k in ("gestion", "comptab", "finance", "financiere", "marketing", "management")
+        for k in (
+            "gestion",
+            "comptab",
+            "finance",
+            "financiere",
+            "marketing",
+            "management",
+            "تصرف",
+            "تسيير",
+            "محاسبه",
+            "ماليه",
+            "مالي",
+            "تسويق",
+            "اداره",
+            "tasarof",
+            "mouhasba",
+            "maliya",
+        )
     ):
         return "MANAGEMENT"
     if any(
-        k in folded for k in ("techno", "technique", "electriq", "genie", "automatique")
+        k in folded
+        for k in (
+            "techno",
+            "technique",
+            "electriq",
+            "genie",
+            "automatique",
+            "تكنولوجيا",
+            "تقنيه",
+            "كهرباء",
+            "كهربائيه",
+            "ميكانيكيه",
+            "ti9niya",
+        )
     ) or _keyword_matches("cao", folded):
         return "TECH"
-    if any(k in folded for k in ("dessin", "architecture", "design", "geometrie")) or any(
-        _keyword_matches(tok, folded) for tok in ("art", "arts")
-    ):
+    if any(
+        k in folded
+        for k in (
+            "dessin",
+            "architecture",
+            "design",
+            "geometrie",
+            "رسم",
+            "فنون",
+            "معماريه",
+            "عماره",
+            "تصميم",
+            "ديزاين",
+            "rasm",
+            "3imara",
+            "mi3mariya",
+        )
+    ) or any(_keyword_matches(tok, folded) for tok in ("art", "arts")):
         return "ARTS"
-    if any(k in folded for k in ("anglais", "english")):
+    if any(k in folded for k in ("anglais", "english", "انجليزيه", "انقليزيه")):
         return "ENGLISH"
-    if any(k in folded for k in ("francais", "french")):
+    if any(k in folded for k in ("francais", "french", "فرنسيه")):
         return "FRENCH"
-    if any(k in folded for k in ("biologie", "science")) or _keyword_matches("svt", folded):
+    if any(
+        k in folded
+        for k in (
+            "biologie",
+            "science",
+            "علوم الحياه",
+            "علوم طبيعيه",
+            "احياء",
+            "بيولوجيا",
+            "علوم",
+            "3loum",
+        )
+    ) or _keyword_matches("svt", folded):
         return "SCIENCES"
     return "OTHER"
+
+
+def _is_incomplete_undergrad_level(current_diploma_level: str | None) -> bool:
+    """Return True for in-progress undergraduate years (L1 / L2 / Bac+1) NOT yet Bac+3."""
+    folded = _fold_text(current_diploma_level)
+    if not folded:
+        return False
+    # Never flag completed Bac+3 / Master / Prepa diplomas as incomplete undergrad
+    if any(
+        k in folded
+        for k in (
+            "bac+3",
+            "m1",
+            "master",
+            "prepa",
+            "cpge",
+            "concours",
+            "passerelle",
+            "تحضيري",
+            "ماجستير",
+            "ماستر",
+        )
+    ) or _keyword_matches("l3", folded):
+        return False
+    return (
+        any(_keyword_matches(tok, folded) for tok in ("l1", "l2"))
+        or any(
+            phrase in folded
+            for phrase in (
+                "bac+1",
+                "licence 1",
+                "licence 2",
+                "1ere annee",
+                "2eme annee",
+                "سنه اولي",
+                "سنه ثانيه",
+            )
+        )
+    )
 
 
 def infer_entry_track(
@@ -323,21 +724,31 @@ def infer_entry_track(
     if explicit_entry_track is not None:
         return explicit_entry_track
 
+    # In-progress L1/L2 students hold a Baccalauréat (NOT a completed Bac+3 Licence)
+    if _is_incomplete_undergrad_level(current_diploma_level):
+        return "bac"
+
     level_folded = _fold_text(current_diploma_level)
     if level_folded:
-        if any(k in level_folded for k in ("prepa", "cpge", "bac+2", "concours")):
+        if any(
+            k in level_folded for k in ("prepa", "cpge", "bac+2", "concours", "تحضيري", "بريبا")
+        ):
             return "prepa"
-        if any(k in level_folded for k in ("passerelle", "dut", "bts", "bac+3", "l3", "m1")):
+        if any(
+            k in level_folded
+            for k in ("passerelle", "dut", "bts", "bac+3", "m1", "master", "ماجستير", "ماستر")
+        ) or _keyword_matches("l3", level_folded):
             return "passerelle"
-        if any(k in level_folded for k in ("licence", "bachelor", "l1", "l2")):
+        if any(k in level_folded for k in ("licence", "bachelor", "اجازه")):
             return "licence"
-        if "bac" in level_folded:
+        if any(k in level_folded for k in ("bac", "باك", "بكالوريا")):
             return "bac"
 
     if bac_section:
         return "bac"
     if diploma_specialty and any(
-        k in _fold_text(diploma_specialty) for k in ("licence", "prepa", "master", "architecture")
+        k in _fold_text(diploma_specialty)
+        for k in ("licence", "prepa", "master", "architecture", "اجازه", "عماره")
     ):
         return "passerelle"
     return "bac"
@@ -432,17 +843,25 @@ def _classify_specialty_family(text: str | None) -> set[str]:
             "dsia",
             "arsi",
             "intelligence artificielle",
+            "اعلاميه",
+            "برمجه",
+            "ذكاء اصطناعي",
+            "شبكات",
+            "barmaja",
+            "e3lamiya",
         )
     ) or any(_keyword_matches(tok, folded) for tok in ("info", "data", "ia", "ai")):
         families.add("INFO_DATA")
-    if any(
-        k in folded for k in ("math", "physique", "statistique", "prepa")
-    ) or any(_keyword_matches(tok, folded) for tok in ("mp", "pc")) or (
-        "science" in folded
-        and "sciences de gestion" not in folded
-        and "sciences economiques" not in folded
-        and "sciences de l'informatique" not in folded
-        and "sciences informatiques" not in folded
+    if (
+        any(k in folded for k in ("math", "physique", "statistique", "prepa", "رياضيات", "فيزياء"))
+        or any(_keyword_matches(tok, folded) for tok in ("mp", "pc"))
+        or (
+            "science" in folded
+            and "sciences de gestion" not in folded
+            and "sciences economiques" not in folded
+            and "sciences de l'informatique" not in folded
+            and "sciences informatiques" not in folded
+        )
     ):
         families.add("MATH_SCI")
     if any(
@@ -455,14 +874,38 @@ def _classify_specialty_family(text: str | None) -> set[str]:
             "business",
             "management",
             "comptab",
+            "تصرف",
+            "تسيير",
+            "اقتصاد",
+            "ماليه",
+            "اداره",
+            "محاسبه",
+            "تسويق",
+            "tasarof",
+            "maliya",
         )
     ):
         families.add("BUSINESS_ECO")
-    if any(k in folded for k in ("archi", "design", "urbanisme")):
+    if any(
+        k in folded
+        for k in ("archi", "design", "urbanisme", "عماره", "معماريه", "تصميم", "3imara")
+    ):
         families.add("ARCHI_DESIGN")
     if any(
         k in folded
-        for k in ("mecanique", "industriel", "civil", "energetique", "electriq", "tech")
+        for k in (
+            "mecanique",
+            "industriel",
+            "civil",
+            "energetique",
+            "electriq",
+            "tech",
+            "ميكانيك",
+            "مدنيه",
+            "طاقيه",
+            "صناعيه",
+            "كهربائيه",
+        )
     ) or _keyword_matches("pt", folded):
         families.add("ENG_TECH")
     return families
@@ -503,6 +946,7 @@ def _evaluate_single_prerequisite_row(
     candidate_average: float | None,
     passerelle_eligible: bool,
     min_degree_level: str,
+    current_diploma_level: str | None = None,
 ) -> tuple[EligibilityVerdict, list[RuleCheckResult], str]:
     """Evaluate one PostgreSQL ProgramPrerequisite row deterministically."""
     source_doc = prereq.source_document or program.source_document
@@ -510,7 +954,25 @@ def _evaluate_single_prerequisite_row(
     has_hard_failure = False
     has_conditional = False
 
-    # 1. Entry track & minimum degree level satisfied
+    # 1. Entry track & minimum degree level check
+    incomplete_undergrad = _is_incomplete_undergrad_level(current_diploma_level)
+    if incomplete_undergrad and prereq.entry_track in ("licence", "passerelle"):
+        has_hard_failure = True
+        checks.append(
+            RuleCheckResult(
+                rule_name="min_degree_level",
+                passed=False,
+                expected="BAC+3 (LICENCE)",
+                actual=current_diploma_level or entry_track,
+                detail=(
+                    f"Le niveau en cours '{current_diploma_level}' ne correspond pas à un "
+                    f"diplôme Bac+3 validé requis pour '{prereq.required_diploma}'."
+                ),
+                source_document=source_doc,
+            )
+        )
+        return "INELIGIBLE", checks, checks[0].detail
+
     candidate_degree_label = (
         "BAC"
         if entry_track == "bac"
@@ -789,6 +1251,7 @@ def evaluate_program_eligibility(
     bac_section: str | None,
     diploma_specialty: str | None,
     candidate_average: float | None,
+    current_diploma_level: str | None = None,
 ) -> ProgramGatekeeperResult:
     """1.3_Gatekeeper: Deterministically evaluate a single program against PostgreSQL rules."""
     min_degree_level = _derive_min_degree_level(prereqs, program.degree_level)
@@ -891,6 +1354,7 @@ def evaluate_program_eligibility(
             candidate_average=candidate_average,
             passerelle_eligible=passerelle_eligible,
             min_degree_level=min_degree_level,
+            current_diploma_level=current_diploma_level,
         )
         passed_ratio = sum(1 for c in checks if c.passed is True) / max(1, len(checks))
         candidate_tuple = (_VERDICT_PRIORITY[verdict], passed_ratio, verdict, pr, checks, reason)
@@ -1021,7 +1485,7 @@ def score_compatibilite(
         per_interest: list[float] = []
         matched_labels: list[str] = []
         for interest in cleaned_interests:
-            keywords = _INTEREST_KEYWORDS.get(interest, (interest,))
+            keywords = _resolve_interest_keywords(interest)
             title_hits = sum(1 for kw in keywords if _keyword_matches(kw, title_blob))
             body_hits = sum(1 for kw in keywords if _keyword_matches(kw, full_blob))
             if title_hits > 0:
@@ -1129,6 +1593,24 @@ def score_compatibilite(
 # ---------------------------------------------------------------------------
 
 
+def _extract_interests_from_facts(facts: dict[str, object]) -> list[str]:
+    """Extract declared interests from CandidateProfile.facts (plural lists & singular strings)."""
+    extracted: list[str] = []
+    for key in ("interests", "interets", "interest", "interet"):
+        raw = facts.get(key)
+        if isinstance(raw, list):
+            for item in raw:
+                cleaned = str(item).strip()
+                if cleaned and cleaned not in extracted:
+                    extracted.append(cleaned)
+        elif isinstance(raw, str):
+            for part in re.split(r"[,;/]+", raw):
+                cleaned = part.strip()
+                if cleaned and cleaned not in extracted:
+                    extracted.append(cleaned)
+    return extracted
+
+
 async def _hydrate_from_candidate_db(
     db: AsyncSession,
     candidate_id: uuid.UUID,
@@ -1158,15 +1640,16 @@ async def _hydrate_from_candidate_db(
         if not bac_section:
             bac_section = facts.get("bac_section") or (
                 profile.current_specialty
-                if diploma_level and "bac" in _fold_text(diploma_level)
+                if diploma_level
+                and any(k in _fold_text(diploma_level) for k in ("bac", "باك", "بكالوريا"))
                 else None
             )
         if not diploma_specialty:
             diploma_specialty = profile.current_specialty or facts.get("diploma_specialty")
         if general_avg is None and profile.declared_overall_avg is not None:
             general_avg = float(profile.declared_overall_avg)
-        if not interests and isinstance(facts.get("interests"), list):
-            interests = [str(item) for item in facts["interests"] if str(item).strip()]
+        if not interests:
+            interests = _extract_interests_from_facts(facts)
 
     merged_subjects = list(payload.subjects)
     if not merged_subjects and db_grades:
@@ -1269,6 +1752,7 @@ async def evaluate_eligibility_and_compatibility(
             bac_section=norm_bac,
             diploma_specialty=diploma_specialty,
             candidate_average=effective_avg,
+            current_diploma_level=diploma_level,
         )
         gatekeeper_results.append(gk)
 
