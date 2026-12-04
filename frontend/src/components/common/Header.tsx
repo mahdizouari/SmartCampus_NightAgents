@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { usePathname } from 'next/navigation';
@@ -20,10 +20,17 @@ const LANG_OPTIONS: { code: UiLang; label: string }[] = [
   { code: 'ar', label: 'عربي' },
 ];
 
+const emptySubscribe = () => () => {};
+
 export const Header: React.FC<HeaderProps> = ({ session, onOpenAuth, onLogout }) => {
   const pathname = usePathname();
   const { lang, setLang, t } = useLanguage();
-  const isAuthenticated = Boolean(session && !session.isAnonymous);
+  const isHydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+  const isAuthenticated = isHydrated && Boolean(session && !session.isAnonymous);
   const isResponsable = Boolean(isAuthenticated && session?.role === 'RESPONSABLE');
 
   return (
