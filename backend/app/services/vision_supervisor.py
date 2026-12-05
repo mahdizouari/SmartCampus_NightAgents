@@ -34,7 +34,9 @@ Non-negotiable SmartCampus AI (SC V3 & U6) invariants:
 
 from __future__ import annotations
 
+import inspect
 import logging
+import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -48,10 +50,12 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.deps import is_candidate_role, resolve_actor_stage
+from app.models.catalog import Program
 from app.models.users import CandidateProfile, OutboxEvent
 from app.schemas.agent import (
     FORBIDDEN_AGENT_STATUSES,
@@ -59,6 +63,7 @@ from app.schemas.agent import (
     ActionGuardDecision,
     ActionGuardProtocol,
     AgentToolSpec,
+    CampusScope,
     CandidateStatus,
     HitlInterruptSpec,
     OutboxHandoffSpec,
@@ -598,6 +603,110 @@ def _derive_next_candidate_status(
 # ---------------------------------------------------------------------------
 
 
+_SCHOOL_MENTION_PATTERNS: tuple[tuple[CampusScope, re.Pattern[str]], ...] = (
+    (
+        "IIT",
+        re.compile(
+            r"(\biit\b|institut\s+international\s+de\s+technologie|المعهد\s+الدولي\s+للتكنولوجيا)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ISB",
+        re.compile(
+            r"(\bisb\b|international\s+school\s+of\s+business|مدرسة\s+الأعمال\s+الدولية)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ISA",
+        re.compile(
+            r"(\bisa\b|institut\s+sup[ée]rieur\s+d['’]architecture|معهد\s+العمارة)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def _infer_explicit_school_scope(message: str, current_scope: CampusScope) -> CampusScope:
+    """Narrow ``campus_scope='all'`` when the message explicitly targets IIT or ISB.
+
+    Note: ISA's official architecture pages (e.g. ``architecture-2.md`` with official ISA fees)
+    are currently hosted under ``school='iit'`` in ``core.documents``, so explicit ``ISA``
+    mentions stay on ``'all'`` to avoid filtering out official ISA passages.
+    """
+    if current_scope != "all":
+        return current_scope
+    matched = [code for code, pattern in _SCHOOL_MENTION_PATTERNS if pattern.search(message)]
+    if len(matched) == 1 and matched[0] in {"IIT", "ISB"}:
+        return matched[0]
+    return current_scope
+
+
+async def _load_school_catalog_fallback_chunks(
+    db_session: AsyncSession | None,
+    *,
+    campus_scope: CampusScope,
+) -> list[dict[str, Any]]:
+    """Hydrate active PostgreSQL ``core.program`` rows when RAG corpus has no docs for a school."""
+    if db_session is None or campus_scope not in {"IIT", "ISB", "ISA"}:
+        return []
+    execute_fn = getattr(db_session, "execute", None)
+    if not callable(execute_fn):
+        return []
+    try:
+        maybe_res = execute_fn(
+            select(Program)
+            .where(
+                Program.school_code == campus_scope.lower(),
+                Program.is_active.is_(True),
+            )
+            .order_by(Program.code)
+        )
+        if not inspect.isawaitable(maybe_res):
+            return []
+        res = await maybe_res
+        scalars = res.scalars()
+        rows = list(scalars.all()) if scalars is not None else []
+    except Exception:
+        return []
+
+    programs = [row for row in rows if isinstance(row, Program)]
+    if not programs:
+        return []
+
+    school_names = {
+        "IIT": "IIT (Institut International de Technologie)",
+        "ISB": "ISB (International School of Business)",
+        "ISA": "ISA (International School of Architecture)",
+    }
+    school_label = school_names.get(campus_scope, campus_scope)
+    lines = [f"Formations officielles actives à {school_label} (Groupe NAU Sfax) :"]
+    for prog in programs:
+        desc = f" — {prog.description.strip()}" if prog.description else ""
+        lines.append(
+            f"- {prog.title} ({prog.code}, niveau {prog.degree_level}, "
+            f"durée {prog.duration_years} ans){desc}"
+        )
+    content = "\n".join(lines)
+    return [
+        {
+            "id": f"catalog-{campus_scope.lower()}",
+            "chunk_id": f"catalog-{campus_scope.lower()}-programs",
+            "document_id": str(programs[0].id),
+            "documentTitle": f"Catalogue officiel NAU — {school_label}",
+            "source_document": f"Catalogue officiel NAU ({campus_scope})",
+            "school": campus_scope,
+            "school_code": campus_scope.lower(),
+            "section": "Formations actives",
+            "section_ref": "core.program",
+            "snippet": content,
+            "content": content,
+            "relevance_score": 0.92,
+        }
+    ]
+
+
 class VisionSupervisor:
     """Compiled LangGraph `StateGraph` supervisor for SmartCampus AI VISION (SA-69).
 
@@ -835,13 +944,17 @@ class VisionSupervisor:
         config: RunnableConfig,
     ) -> ToolExecutionContext:
         configurable = config.get("configurable") or {}
+        effective_scope = _infer_explicit_school_scope(
+            str(state.get("user_message") or ""),
+            state.get("campus_scope", "all"),
+        )
         return ToolExecutionContext(
             session_id=str(state.get("session_id") or ""),
             candidate_id=state.get("candidate_id"),
             account_id=state.get("account_id"),
             is_authenticated=bool(state.get("is_authenticated", False)),
             actor_role=state.get("actor_role", "guest"),
-            campus_scope=state.get("campus_scope", "all"),
+            campus_scope=effective_scope,
             school_scope=state.get("school_scope"),
             candidate_status=state.get("candidate_status", "ANONYMOUS"),
             case_owner=str(state.get("case_owner") or "JARVIS"),
@@ -878,13 +991,13 @@ class VisionSupervisor:
         sub_cfg = self.get_subagent_config(sub_agent)
         req_payload: ChatMessageRequest | None = configurable.get("request_payload")
         user_message = str(state.get("user_message") or "")
-        is_greeting_only = bool(llm_mod._GREETING_ONLY_RE.match(user_message.strip()))
+        is_no_rag_turn = llm_mod.is_no_rag_conversational_turn(user_message)
 
         # SA-70: Dynamic tool selection when no explicit requested_tool_calls were passed
         if (
             not requested_tools
             and self.auto_select_tools
-            and not is_greeting_only
+            and not is_no_rag_turn
             and not state.get("needs_reformulation")
             and not state.get("input_blocked")
             and not (
@@ -1063,7 +1176,11 @@ class VisionSupervisor:
         lang_code = str(state.get("detected_language") or "fr")
         dialect = state.get("detected_dialect", "French")
         db_session: AsyncSession | None = configurable.get("db")
-        is_greeting_only = bool(llm_mod._GREETING_ONLY_RE.match(req_payload.message.strip()))
+        is_no_rag_turn = llm_mod.is_no_rag_conversational_turn(req_payload.message)
+        effective_campus_scope = _infer_explicit_school_scope(
+            req_payload.message,
+            req_payload.campus_scope,
+        )
         academic_intents = {
             "INQUIRE_PROGRAMS",
             "TRACK_RECOMMENDATION",
@@ -1088,13 +1205,26 @@ class VisionSupervisor:
             if (rag_crag_status == "NO_MATCH" or not rag_has_grounding) and not base_chunks:
                 from app.services import rag_qa_service
 
-                if sub_agent == "1.2_Librarian" or (
-                    rag_qa_service.is_specific_factual_academic_query(req_payload.message)
-                ):
+                is_factual_query = rag_qa_service.is_specific_factual_academic_query(
+                    req_payload.message
+                )
+                catalog_chunks = (
+                    await _load_school_catalog_fallback_chunks(
+                        db_session,
+                        campus_scope=effective_campus_scope,
+                    )
+                    if not is_factual_query
+                    else []
+                )
+                if catalog_chunks:
+                    base_chunks = catalog_chunks
+                    rag_crag_status = "GROUNDED"
+                    rag_has_grounding = True
+                elif sub_agent == "1.2_Librarian" or is_factual_query:
                     refusal_text = rag_qa_service.build_no_match_refusal_reply(
                         lang_code,
                         dialect,
-                        campus_scope=req_payload.campus_scope,
+                        campus_scope=effective_campus_scope,
                     )
                     return {
                         "draft_reply": refusal_text,
@@ -1111,7 +1241,7 @@ class VisionSupervisor:
             and db_session is not None
             and not state.get("needs_reformulation")
             and not state.get("input_blocked")
-            and not is_greeting_only
+            and not is_no_rag_turn
             and (sub_agent == "1.2_Librarian" or intent_name in academic_intents)
         ):
             try:
@@ -1121,7 +1251,7 @@ class VisionSupervisor:
                 rag_res = await search_knowledge_base(
                     db_session,
                     query=req_payload.message,
-                    campus_scope=req_payload.campus_scope,
+                    campus_scope=effective_campus_scope,
                     top_k=5,
                 )
                 insufficient_grounding = (
@@ -1133,26 +1263,40 @@ class VisionSupervisor:
                     )
                 )
                 if insufficient_grounding:
-                    rag_crag_status = "NO_MATCH"
-                    rag_has_grounding = False
-                    if sub_agent == "1.2_Librarian" or (
-                        rag_qa_service.is_specific_factual_academic_query(req_payload.message)
-                    ):
-                        refusal_text = rag_qa_service.build_no_match_refusal_reply(
-                            lang_code,
-                            dialect,
-                            campus_scope=req_payload.campus_scope,
+                    is_factual_query = rag_qa_service.is_specific_factual_academic_query(
+                        req_payload.message
+                    )
+                    catalog_chunks = (
+                        await _load_school_catalog_fallback_chunks(
+                            db_session,
+                            campus_scope=effective_campus_scope,
                         )
-                        return {
-                            "draft_reply": refusal_text,
-                            "citations": [],
-                            "retrieved_chunks": [],
-                            "crag_status": "NO_MATCH",
-                            "has_grounding": False,
-                            "provider": "crag_guard",
-                            "model_used": "deterministic-refusal",
-                            "used_fallback": True,
-                        }
+                        if not is_factual_query
+                        else []
+                    )
+                    if catalog_chunks:
+                        base_chunks = catalog_chunks
+                        rag_crag_status = "GROUNDED"
+                        rag_has_grounding = True
+                    else:
+                        rag_crag_status = "NO_MATCH"
+                        rag_has_grounding = False
+                        if sub_agent == "1.2_Librarian" or is_factual_query:
+                            refusal_text = rag_qa_service.build_no_match_refusal_reply(
+                                lang_code,
+                                dialect,
+                                campus_scope=effective_campus_scope,
+                            )
+                            return {
+                                "draft_reply": refusal_text,
+                                "citations": [],
+                                "retrieved_chunks": [],
+                                "crag_status": "NO_MATCH",
+                                "has_grounding": False,
+                                "provider": "crag_guard",
+                                "model_used": "deterministic-refusal",
+                                "used_fallback": True,
+                            }
                 else:
                     rag_crag_status = rag_res.crag_status
                     rag_has_grounding = rag_res.has_grounding
@@ -1166,10 +1310,13 @@ class VisionSupervisor:
         citations_models = llm_mod._build_citations(base_chunks or None)
         citations_dicts = [c.model_dump() for c in citations_models]
 
+        payload_updates: dict[str, Any] = {}
+        if base_chunks:
+            payload_updates["context_chunks"] = base_chunks
+        if effective_campus_scope != req_payload.campus_scope:
+            payload_updates["campus_scope"] = effective_campus_scope
         effective_payload = (
-            req_payload.model_copy(update={"context_chunks": base_chunks})
-            if base_chunks
-            else req_payload
+            req_payload.model_copy(update=payload_updates) if payload_updates else req_payload
         )
         messages = llm_mod._build_messages(
             effective_payload,

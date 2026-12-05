@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     LLM_MODEL: str = "aya-expanse:8b"  # Primary VISION (CC-BY-NC); alt: qwen3:8b
     LLM_ENABLE_THINKING: bool = False  # Disable Qwen3 <think> chain-of-thought for fast <4s RAG
     LLM_TEMPERATURE: float = 0.2
+    LLM_TOP_P: float = 0.3
+    LLM_FREQUENCY_PENALTY: float = 0.2
     LLM_MAX_TOKENS: int = 1024
     LLM_TIMEOUT_SECONDS: float = 60.0
     LLM_FALLBACK_TO_MOCK: bool = True

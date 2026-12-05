@@ -3,7 +3,7 @@
 import logging
 import math
 import re
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import HTTPException, status
@@ -104,14 +104,18 @@ _LATIN_WORD_RE = re.compile(r"[A-Za-z0-9']+")
 
 _ARABIZI_TOKEN_RE = re.compile(
     r"\b("
-    r"3aslema|aslema|3slm|slm|mar7ba|marhba|chnowa|chnoma|chnoua|chnouwa|chnouma|"
-    r"kifech|kifeh|kfh|nheb|n7eb|fama|famach|mte3|mta3|mte3i|mte3ek|mte3kom|"
-    r"barcha|2addech|9adech|9dh|gaddech|blhi|bellehi|brbi|najem|tnajem|ynajmou|"
-    r"chkoun|walla|wala|fel|lel|mel|bech|bch|n3ml|na3mel|n3amer|na5ou|ne5ou|"
+    r"3aslema|aslema|3slm|slm|mar7ba|marhba|chnowa|chnoma|chnoua|chnouwa|chnouma|chnou|chneya|chnia|"
+    r"kifech|kifeh|kfh|nheb|n7eb|nhab|nhebb|fama|famma|famach|mte3|mta3|mtaa|mte3i|mte3ek|mte3kom|"
+    r"barcha|2addech|9adech|9adeh|9dh|gaddech|kadeh|kadech|qadeh|qadech|blhi|bellehi|brbi|najem|tnajem|ynajmou|"
+    r"chkoun|walla|wala|fel|fl|fil|lel|mel|bech|bch|n3ml|na3mel|n3amer|na5ou|ne5ou|"
+    r"nakra|na9ra|t9ra|ta9ra|takra|na3rf|ma3andich|3andek|3andna|"
     r"nod5el|net5arej|net7adeth|n5ayar|trfadhnii|za3ma|3andi|3andkom|3anna|"
     r"t5adem|ya9raw|9rayet|ywalmni|ywalmouni|yzidni|hedhi|hedha|heki|3awenni|"
     r"tawa|taw|win|mawjouda|chwaya|a3tini|tsob|lfac|l3am|jey|3asma|bghit|na3ref|"
-    r"ma9boul|ta3tini|m3a|m3akom|ghir|snin|3am|3amin"
+    r"ma9boul|ta3tini|m3a|m3akom|ghir|snin|3am|3amin|"
+    r"yaaychek|ya3aychek|3aychek|aychek|yaatik|saha|sa7a|chokran|shokran|shukran|"
+    r"behi|behy|bahi|mrgl|mrigel|mrigla|safi|wadeh|fhemt|besslema|beslama|"
+    r"haiel|hayel|m3allem|mouch|manich"
     r")\b",
     re.IGNORECASE,
 )
@@ -122,7 +126,8 @@ _TUNISIAN_DERJA_ARABIC_RE = re.compile(
     r"برشا|توة|موش|ماكش|عسلامة|هكا|دوسيا|رونديفو|بريبا|"
     r"باسرال|ليسونس|الفاك|كونت|ماخذ|إنتغري|تخدم|تخدّم|قراية|مريقل|يرفضلي|"
     r"يقبلني|نتسجل|نحكي|معاكم|نبرمج|نتفاهمو|عنا|عندكم|نحب نعرف|"
-    r"مانجمش|ما فماش|إيليجيبل|جيني لوجيسيال|جيني ميكانيك|أنجينيور|أرشيتكتور|أركيتكتور)|"
+    r"مانجمش|ما فماش|إيليجيبل|جيني لوجيسيال|جيني ميكانيك|أنجينيور|أرشيتكتور|أركيتكتور|"
+    r"يعيشك|يعطيك|باهي|صايي|بالسلامة|هايل)|"
     r"(?<![\u0600-\u06FF])(الي|اللي|بش|باش)(?![\u0600-\u06FF])"
 )
 
@@ -156,13 +161,66 @@ _DOMAIN_ANCHOR_RE = re.compile(
     re.IGNORECASE,
 )
 _GREETING_ONLY_RE = re.compile(
-    r"^\s*(bonjour|bonsoir|salut|coucou|hello|hi|salam|slm|3aslema|aslema|mar7ba|"
+    r"^\s*(bonjour|bonsoir|salut|coucou|hello|hi|hey|salam|slm|3aslema|aslema|mar7ba|"
     r"مرحبا|عسلامة|السلام عليكم|اهلا|أهلا)(\s+(vision|smartcampus))?[\s!?.]*$",
     re.IGNORECASE,
 )
+_ACKNOWLEDGEMENT_OR_CLOSING_RE = re.compile(
+    r"^\s*(ok|okay|okey|k|d['’]?accord|dac|dacc|entendu|compris|c['’]?est\s+bon|c\s+bon|"
+    r"got\s+it|alright|all\s+good|sounds\s+good|noted|bye|goodbye|au\s+revoir|bonne\s+journ[ée]e|"
+    r"behi|behy|bahi|mrgl|mrigel|mrigla|safi|tamam|wadeh|fhemt|besslema|beslama|"
+    r"تمام|واضح|فهمت|باهي|مريقل|صايي|بالسلامة)(\s+(vision|smartcampus))?[\s!?.👍👌🙏]*$",
+    re.IGNORECASE,
+)
+_GRATITUDE_OR_COMPLIMENT_RE = re.compile(
+    r"^\s*((ok|okay|d['’]?accord|behi|behy|bahi|تمام|باهي)[\s,]+)?("
+    r"merci(\s+(beaucoup|bien|infiniment|pour\s+tout|vision))?|"
+    r"thanks?(\s+(a\s+lot|so\s+much|very\s+much|vision))?|"
+    r"thank\s+you(\s+(so\s+much|very\s+much|vision))?|"
+    r"thx|ty|tysm|appreciate\s+it|"
+    r"yaa?ychek|ya3a?ychek|3aychek|aychek|ya3tik\s+sa7a|yaatik\s+saha|"
+    r"barakallahu?\s+fik|baraka\s+allahou?\s+fik|chokran|shokran|shukran|"
+    r"يعيشك|يعطيك\s+الصحة|شكرا|شكراً|بارك\s+الله\s+فيك|ميرسي|"
+    r"parfait|super|g[ée]nial|excellent|top|bravo|awesome|great|nice|perfect|good\s+job|"
+    r"haiel|hayel|m3allem|هايل|ممتاز"
+    r")(\s+(vision|smartcampus))?[\s!?.👍👌🙏❤️]*$",
+    re.IGNORECASE,
+)
+_ENGLISH_CONVERSATIONAL_RE = re.compile(
+    r"^\s*((ok|okay)[\s,]+)?("
+    r"thanks?(\s+(a\s+lot|so\s+much|very\s+much|vision))?|"
+    r"thank\s+you(\s+(so\s+much|very\s+much|vision))?|"
+    r"thx|ty|tysm|appreciate\s+it|okay|got\s+it|alright|all\s+good|sounds\s+good|noted|"
+    r"awesome|great|nice|perfect|good\s+job|hello|hi|hey|bye|goodbye"
+    r")(\s+(vision|smartcampus))?[\s!?.👍👌🙏❤️]*$",
+    re.IGNORECASE,
+)
+
+ConversationalTurnKind = Literal["greeting", "acknowledgement", "gratitude"]
+
+
+def classify_conversational_turn(text: str) -> ConversationalTurnKind | None:
+    """Detect short conversational turns (greeting, acknowledgement, gratitude) that skip RAG."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if _GRATITUDE_OR_COMPLIMENT_RE.match(stripped):
+        return "gratitude"
+    if _ACKNOWLEDGEMENT_OR_CLOSING_RE.match(stripped):
+        return "acknowledgement"
+    if _GREETING_ONLY_RE.match(stripped):
+        return "greeting"
+    return None
+
+
+def is_no_rag_conversational_turn(text: str) -> bool:
+    """Return True when a turn is purely social/conversational and must not run RAG search."""
+    return classify_conversational_turn(text) is not None
 
 
 def _expected_register_label(lang_code: str, dialect: DetectedDialect) -> str:
+    if lang_code == "en":
+        return "Natural, warm and concise English"
     if lang_code == "ar":
         return "Arabe standard soutenu (Fusha / الفصحى) uniquement, sans dialecte"
     if lang_code == "ar-TN":
@@ -210,6 +268,9 @@ def detect_dialect(
     if arabizi_hits > 0:
         return "ar-TN-arabizi", "Arabizi"
 
+    if _ENGLISH_CONVERSATIONAL_RE.match(text.strip()):
+        return "en", "French"
+
     if explicit_dialect == "Arabizi":
         return "ar-TN-arabizi", "Arabizi"
     if explicit_dialect == "Tunisian_Derja":
@@ -227,7 +288,7 @@ def assess_comprehension_confidence(
 ) -> tuple[float, bool]:
     """Estimate comprehension confidence and decide whether to request a French reformulation."""
     stripped = text.strip()
-    if _GREETING_ONLY_RE.match(stripped):
+    if is_no_rag_conversational_turn(stripped):
         return 0.95, False
 
     has_domain_anchor = bool(_DOMAIN_ANCHOR_RE.search(stripped))
@@ -270,6 +331,10 @@ def classify_intent_and_subagent(
     lang_code: str | None = None,
 ) -> tuple[str, VisionSubAgent, ActionPrompt | None, list[str]]:
     """Classify student intent and target VISION sub-agent across FR, Fusha, Derja & Arabizi."""
+    conv_turn_kind = classify_conversational_turn(text)
+    if conv_turn_kind in {"acknowledgement", "gratitude"}:
+        return ("GENERAL_ORIENTATION", "1.1_Listener", None, [])
+
     lower = text.lower()
 
     # 1. Out-of-corpus traps & prohibited official attestations (zero-hallucination guardrail)
@@ -451,6 +516,27 @@ def classify_intent_and_subagent(
             "n5ayar",
             "نخير",
             "حاير",
+            "mouch 3aref",
+            "mech 3aref",
+            "mich 3aref",
+            "manich 3aref",
+            "ma na3ref",
+            "mana3ref",
+            "chnou bech na9ra",
+            "chnoua bech na9ra",
+            "chnowa bech na9ra",
+            "chnowa na9ra",
+            "chnou na9ra",
+            "je ne sais pas quoi",
+            "sais pas quoi choisir",
+            "sais pas quelle filière",
+            "sais pas quelle filiere",
+            "ما نعرفش",
+            "موش عارف",
+            "شنوة نقرا",
+            "شنوة باش نقرا",
+            "don't know what to study",
+            "not sure what to study",
         )
     ) or ("الفرق" in lower and not is_prepa_comparison)
     if has_comparison_stem:
@@ -871,6 +957,8 @@ def _build_messages(
         f"- Code langue détecté : {lang_code}\n"
         f"- Dialecte détecté : {detected_dialect}\n"
         f"- Registre de réponse obligatoire : {register_instruction}\n"
+        "- Priorité langue : Réponds STRICTEMENT dans la langue du dernier message de "
+        "l'utilisateur, même si l'historique précédent était dans une autre langue.\n"
         f"- Intention détectée : {intent}\n"
     )
     if sub_agent_addon:
@@ -893,12 +981,89 @@ def _build_messages(
             "ou une attestation/promesse interdite. Refuse poliment sans rien inventer et "
             "rappelle uniquement les vraies écoles NAU (IIT, ISB, ISA).\n"
         )
+    conv_turn_kind = classify_conversational_turn(payload.message)
     formatted_chunks = (
         format_rag_context_for_prompt(payload.context_chunks, max_tokens=1500)
-        if payload.context_chunks
+        if payload.context_chunks and conv_turn_kind not in {"acknowledgement", "gratitude"}
         else ""
     )
-    if formatted_chunks:
+    if conv_turn_kind == "acknowledgement":
+        if lang_code == "en":
+            system_content += (
+                "\n[CONVERSATIONAL TURN — BRIEF ACKNOWLEDGEMENT / CLOSING]\n"
+                "The user just sent a short acknowledgement or closing.\n"
+                "- Do NOT retrieve/cite documents [Source N], do NOT repeat prior program info, "
+                "do NOT apologize, and do NOT redirect to the admissions office.\n"
+                "- Reply warmly and naturally in English in 1 short sentence confirming and "
+                "letting them know they can ask if they need anything else.\n"
+            )
+        elif lang_code == "ar-TN-arabizi" or detected_dialect == "Arabizi":
+            system_content += (
+                "\n[CONVERSATIONAL TURN — TUNISIAN ARABIZI ACKNOWLEDGEMENT / CLOSING]\n"
+                "The user sent a brief Tunisian Arabizi acknowledgement.\n"
+                "- Reply STRICTLY in natural Tunisian Arabizi (Latin script, NOT formal French "
+                "and NOT Fusha).\n"
+                "- Do NOT cite [Source N], do NOT repeat program details, and do NOT apologize.\n"
+                "- Close warmly in 1 short sentence inviting them to ask if they need anything "
+                "else.\n"
+            )
+        elif lang_code in {"ar-TN", "ar"}:
+            register_ar = "الدارجة التونسية" if lang_code == "ar-TN" else "العربية الفصحى"
+            system_content += (
+                f"\n[توجيه المحادثة — إنهاء / تأكيد قصير]\n"
+                f"أرسل المستخدم تأكيداً قصيراً. أجب بجملة واحدة قصيرة وودودة بـ{register_ar} فقط، "
+                "دون ذكر أي وثائق أو مصادر [Source N] ودون اعتذار، وأخبره أنه يمكنه السؤال متى "
+                "أراد.\n"
+            )
+        else:
+            system_content += (
+                "\n[CONSIGNE DE TOUR CONVERSATIONNEL — ACQUITTEMENT / CLÔTURE]\n"
+                "L'utilisateur vient d'envoyer un simple acquittement ou une clôture.\n"
+                "- N'effectue aucun rappel de filières ni de frais, ne cite aucune source "
+                "[Source N], ne t'excuse pas et ne renvoie pas vers le secrétariat.\n"
+                "- Clôture chaleureusement et naturellement en 1 seule phrase courte en français, "
+                "en indiquant qu'il peut revenir s'il a d'autres questions.\n"
+            )
+    elif conv_turn_kind == "gratitude":
+        if lang_code == "en":
+            system_content += (
+                "\n[CONVERSATIONAL TURN — GRATITUDE / COMPLIMENT]\n"
+                "The user just thanked or complimented you.\n"
+                "- Reply STRICTLY in natural English (NEVER French, NEVER Arabic/Arabizi).\n"
+                "- Do NOT apologize, mention missing documents, cite [Source N], or redirect to "
+                "the admissions office.\n"
+                "- Reply warmly in 1 short sentence welcoming their thanks and inviting them to "
+                "ask if they need anything else.\n"
+            )
+        elif lang_code == "ar-TN-arabizi" or detected_dialect == "Arabizi":
+            system_content += (
+                "\n[CONVERSATIONAL TURN — TUNISIAN ARABIZI GRATITUDE]\n"
+                "The user thanked you in Tunisian Arabizi.\n"
+                "- Reply STRICTLY in warm, natural Tunisian Arabizi (Latin script — NEVER reply "
+                "in formal French and NEVER in Fusha).\n"
+                "- Do NOT apologize, mention missing documents, cite [Source N], or redirect to "
+                "the secretariat.\n"
+                "- Respond naturally in 1 short Tunisian Arabizi sentence welcoming their thanks "
+                "and letting them know they can ask anytime.\n"
+            )
+        elif lang_code in {"ar-TN", "ar"}:
+            register_ar = "الدارجة التونسية" if lang_code == "ar-TN" else "العربية الفصحى"
+            system_content += (
+                f"\n[توجيه المحادثة — شكر / مجاملة]\n"
+                f"شكرَك المستخدم. أجب بجملة واحدة قصيرة وودودة بـ{register_ar} فقط للترحيب به "
+                "وإخباره أنك حاضر لأي سؤال آخر، دون اعتذار ودون ذكر أي وثائق أو مصادر.\n"
+            )
+        else:
+            system_content += (
+                "\n[CONSIGNE DE TOUR CONVERSATIONNEL — REMERCIEMENT / COMPLIMENT]\n"
+                "L'utilisateur vient de te remercier ou de te complimenter.\n"
+                "- Ne t'excuse pas, ne mentionne aucun document manquant, ne cite aucune source "
+                "[Source N] et ne renvoie pas vers le secrétariat.\n"
+                "- Réponds chaleureusement et naturellement en 1 seule phrase courte en français "
+                "pour accueillir son remerciement et l'inviter à revenir pour toute autre "
+                "question.\n"
+            )
+    elif formatted_chunks:
         system_content += (
             "\n[CONTEXTE OFFICIEL RAG / CATALOGUE]\n"
             "CONSIGNE DE CITATION OBLIGATOIRE : Chaque affirmation factuelle (frais, durée, "
@@ -914,8 +1079,11 @@ def _build_messages(
             "préciser sa filière (IIT, ISB ou extension ISA) ou son profil (Bac, Licence, Prépa)."
         )
 
-    # Inject rolling memory & profile summary if available (SA-37)
-    if declared_facts or rolling_summary:
+    # Inject rolling memory & profile summary if available (SA-37), skipped on pure closing/thanks
+    if (declared_facts or rolling_summary) and conv_turn_kind not in {
+        "acknowledgement",
+        "gratitude",
+    }:
         system_content += "\n[PROFIL CANDIDAT & SYNTHÈSE GLISSANTE (MÉMOIRE TIÈDE)]\n"
         if declared_facts:
             facts_str = ", ".join(
@@ -928,9 +1096,13 @@ def _build_messages(
                 f"- Synthèse glissante de l'orientation (<= 300 tokens) : {rolling_summary}\n"
             )
 
-    # Context window bounded: last 6-8 turns (12-16 messages max, oldest to newest)
-    raw_history = history_turns if history_turns is not None else (payload.history or [])
-    bounded_turns = list(raw_history[-16:])
+    # Context window bounded: last 6-8 turns (12-16 messages max, oldest to newest).
+    # Pure closing/gratitude turns omit old RAG history to prevent language bleed & chunk echoes.
+    if conv_turn_kind in {"acknowledgement", "gratitude"}:
+        bounded_turns: list[Any] = []
+    else:
+        raw_history = history_turns if history_turns is not None else (payload.history or [])
+        bounded_turns = list(raw_history[-16:])
     if (
         bounded_turns
         and (
@@ -1109,6 +1281,8 @@ async def _call_openai_compatible_api(
     messages: list[dict[str, str]],
     *,
     temperature: float | None = None,
+    top_p: float | None = None,
+    frequency_penalty: float | None = None,
     max_tokens: int | None = None,
 ) -> tuple[str, str]:
     """Call an OpenAI-compatible /chat/completions endpoint via httpx (also serves local Ollama)."""
@@ -1134,12 +1308,19 @@ async def _call_openai_compatible_api(
     ):
         outgoing_messages[0]["content"] = f"{outgoing_messages[0]['content']}\n/no_think"
 
+    resolved_top_p = settings.LLM_TOP_P if top_p is None else top_p
+    resolved_frequency_penalty = (
+        settings.LLM_FREQUENCY_PENALTY if frequency_penalty is None else frequency_penalty
+    )
     request_body: dict[str, Any] = {
         "model": settings.LLM_MODEL,
         "messages": outgoing_messages,
         "temperature": settings.LLM_TEMPERATURE if temperature is None else temperature,
+        "top_p": resolved_top_p,
         "max_tokens": settings.LLM_MAX_TOKENS if max_tokens is None else max_tokens,
     }
+    if resolved_frequency_penalty:
+        request_body["frequency_penalty"] = resolved_frequency_penalty
     if disable_qwen3_thinking:
         # Ollama >= 0.40 ignores /no_think in system prompt on /v1/chat/completions
         # unless reasoning_effort="none" is passed explicitly (strictly for Qwen3 models).
