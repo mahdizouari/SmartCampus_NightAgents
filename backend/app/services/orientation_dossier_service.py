@@ -183,6 +183,8 @@ async def update_guest_orientation_status(
     redis_client: Redis | None = None,
 ) -> bool:
     """Apply a deterministic eligibility result to an existing guest dossier."""
+    if target_status not in {"ELIGIBLE", "INELIGIBLE"}:
+        raise ValueError("Only deterministic eligibility results can update this status.")
     session_data = await _load_guest_state(session_id, redis_client=redis_client)
     if session_data is None:
         return False
@@ -238,6 +240,9 @@ async def upsert_candidate_orientation_dossier(
             if payload.general_average is not None
             else None
         )
+    if "target_schools" in payload.model_fields_set:
+        schools = facts.get("target_schools") or []
+        candidate.school_target = schools[0] if len(schools) == 1 else None
 
     now = datetime.now(UTC)
     profile.updated_at = now

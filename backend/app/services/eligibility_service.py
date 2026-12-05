@@ -20,6 +20,7 @@ import unicodedata
 import uuid
 from collections.abc import Sequence
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1666,13 +1667,17 @@ async def _hydrate_from_candidate_db(
     elif not merged_subjects and profile is not None:
         profile_grades = facts.get("subject_grades")
         if isinstance(profile_grades, list):
-            merged_subjects.extend(
-                SubjectGradeInput.model_validate(
-                    {**grade, "entry_source": "DECLARED_CHAT"}
-                )
-                for grade in profile_grades
-                if isinstance(grade, dict)
-            )
+            for grade in profile_grades:
+                if not isinstance(grade, dict):
+                    continue
+                try:
+                    merged_subjects.append(
+                        SubjectGradeInput.model_validate(
+                            {**grade, "entry_source": "DECLARED_CHAT"}
+                        )
+                    )
+                except ValidationError:
+                    continue
 
     return diploma_level, bac_section, diploma_specialty, general_avg, merged_subjects, interests
 

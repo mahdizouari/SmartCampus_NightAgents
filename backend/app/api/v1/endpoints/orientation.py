@@ -319,12 +319,19 @@ async def post_evaluate_eligibility(
                 candidate,
                 evaluation.overall_status,
             )
-    elif credentials is None and (
-        request.cookies.get(settings.GUEST_SESSION_COOKIE_NAME)
-        or request.headers.get("X-Session-ID")
+    elif (
+        credentials is None
+        and evaluation.overall_status in {"ELIGIBLE", "INELIGIBLE"}
+        and (
+            request.cookies.get(settings.GUEST_SESSION_COOKIE_NAME)
+            or request.headers.get("X-Session-ID")
+        )
     ):
-        guest_session = await validate_and_touch_guest_session(request, response, db=db)
-        if evaluation.overall_status in {"ELIGIBLE", "INELIGIBLE"}:
+        try:
+            guest_session = await validate_and_touch_guest_session(request, response, db=db)
+        except HTTPException:
+            guest_session = None
+        if guest_session is not None:
             await dossier_svc.update_guest_orientation_status(
                 guest_session.session_id,
                 evaluation.overall_status,

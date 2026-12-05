@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.api.v1.endpoints import orientation as orientation_endpoint
@@ -12,6 +13,7 @@ from app.core.database import get_db
 from app.core.deps import create_access_token
 from app.main import app
 from app.models.users import Candidate, CandidateProfile
+from app.schemas.eligibility import EligibilityEvaluationResponse
 from app.schemas.orientation import OrientationDossierUpsert
 from app.schemas.session import GuestSessionIssuedResponse
 from app.services import orientation_dossier_service as service
@@ -120,6 +122,7 @@ async def test_candidate_dossier_persists_profile_and_transitions_status():
     assert profile.current_education_level == "L3"
     assert profile.declared_overall_avg == Decimal("14.25")
     assert profile.facts["target_schools"] == ["isb"]
+    assert candidate.school_target == "isb"
     assert db.commit_count == 1
 
     assert await service.update_candidate_orientation_status(db, candidate, "ELIGIBLE") is True
@@ -251,5 +254,58 @@ def test_dossier_endpoints_support_guest_and_candidate_sessions(
                 headers={"Authorization": f"Bearer {staff_token}"},
             )
             assert staff_access.status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_guest_status_update_rejects_non_eligibility_target():
+    with pytest.raises(ValueError, match="Only deterministic eligibility results"):
+        await service.update_guest_orientation_status(uuid4(), "ORIENTED")
+
+
+def test_evaluate_eligibility_ignores_stale_guest_cookie(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = FakeDossierDb()
+
+    async def override_get_db():
+        yield db
+
+    async def fake_eval(_db, _payload):
+        return EligibilityEvaluationResponse(
+            overall_status="ELIGIBLE",
+            normalized_entry_track="bac",
+            declared_profile_summary={},
+            gatekeeper_results=[],
+            recommendations=[],
+            missing_information=[],
+            hitl_notice="HITL notice",
+        )
+
+    async def expired_guest(*_args, **_kwargs):
+        raise HTTPException(status_code=401, detail="Guest session expired.")
+
+    monkeypatch.setattr(
+        orientation_endpoint.svc,
+        "evaluate_eligibility_and_compatibility",
+        fake_eval,
+    )
+    monkeypatch.setattr(
+        orientation_endpoint,
+        "validate_and_touch_guest_session",
+        expired_guest,
+    )
+    app.dependency_overrides[get_db] = override_get_db
+
+    try:
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/v1/orientation/evaluate-eligibility",
+                headers={"X-Session-ID": str(uuid4())},
+                json={"current_diploma_level": "BAC", "general_average": 15.0},
+            )
+            assert resp.status_code == 200
+            assert resp.json()["overall_status"] == "ELIGIBLE"
     finally:
         app.dependency_overrides.pop(get_db, None)

@@ -391,6 +391,31 @@ async def test_hydrate_candidate_profile_uses_dossier_subject_grades():
     assert hydrated[4][0].entry_source == "DECLARED_CHAT"
 
 
+@pytest.mark.asyncio
+async def test_hydrate_candidate_profile_skips_malformed_dossier_grades():
+    candidate_id = uuid.uuid4()
+    profile = CandidateProfile(
+        candidate_id=candidate_id,
+        facts={
+            "subject_grades": [
+                {"subject_name": "Mathématiques", "grade": 16.0, "grade_scale": 20.0},
+                {"subject_name": "", "grade": -5.0},
+            ]
+        },
+        current_education_level="BAC",
+    )
+    db = InMemoryEligibilitySession(profiles=[profile], grades=[])
+
+    hydrated = await _hydrate_from_candidate_db(
+        db,
+        candidate_id,
+        EligibilityEvaluationRequest(candidate_id=candidate_id),
+    )
+
+    assert len(hydrated[4]) == 1
+    assert hydrated[4][0].subject_name == "Mathématiques"
+
+
 @pytest.fixture(autouse=True)
 def _reset_local_rate_limits():
     clear_rate_limit_store_for_tests()
