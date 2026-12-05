@@ -32,6 +32,7 @@ L'ensemble des URLs de l'API est piloté par variables d'environnement (`.env`) 
 * `/api/v1/knowledge/documents` : Gestion du corpus officiel RAG (`SA-49` / `SA-50` / `SA-56`), détection de changements `SHA-256`, versioning immuable, promotion/rollback et suivi des jobs `bge-m3` (`vector(1024)`), alimenté notamment par les 42 documents officiels `https://iit.tn/` (`backend/data/corpus/iit/` + `backend/scripts/sync_iit_corpus.py`).
 * `/api/v1/appointments` : Gestion déterministe des créneaux `core.slot` (`FREE -> HELD -> BOOKED`, `SELECT ... FOR UPDATE`) et des rendez-vous d'entretien `core.appointment` (`JARVIS 2.1_Scheduler` — `SA-83`), reports plafonnés à 2 avec escalade automatique `422 RESCHEDULE_LIMIT_EXCEEDED` vers `core.rh_ticket`, et libération de créneau sur annulation.
 * `/api/v1/preinscriptions` : Dépôt authentifié et suivi des préinscriptions (`1.6_Registrar`, SA-82), avec consentement INPDP, routage vers le schéma de l'école et événement outbox pour JARVIS.
+* `/api/v1/qcm` : Sessions QCM adaptatives interactives de 5 à 10 questions (`1.6_Registrar`, SA-87) tirées de la banque validée (`SA-86`) sans jamais exposer la clé de réponse côté client, persistance `<school>.qcm_results`, passage à `QCM_DONE` et événement outbox `"qcm_completed"`.
 
 **Modules cibles complémentaires (Sprint 2 / Sprint 3) :**
 * `/api/v1/orientation` : Règles d'éligibilité (`1.3_Gatekeeper`) et `score_compatibilite()` (`1.5_Advisor`).
@@ -500,8 +501,11 @@ export type SourceCitation = Citation;
 * **`GET /preinscriptions/me`** (`200 OK`) : Liste exclusivement les préinscriptions du candidat authentifié; le statut retourné est lu depuis le dossier de l'école.
 * **Erreurs :** `401 Unauthorized` si non authentifié; `403 Forbidden` si le rôle/consentement ne convient pas; `409 Conflict` si un dossier existe déjà ou si la transition de statut est interdite; `422 Unprocessable Entity` si le programme, le profil ou le relevé ne satisfait pas les conditions.
 
-#### 4.3 `POST /enrolment/qcm/submit` *(Contrat Sprint 2/3)*
-* **`POST /enrolment/qcm/submit` :** Évaluation déterministe de 5 à 10 questions issues de la banque approuvée, génération du brief 1 page (`<school>.briefs`), passage à `QCM_DONE` et événement `core.outbox` `"qcm_completed"`.
+#### 4.3 Sessions QCM Interactives Adaptatives (`1.6_Registrar` — SA-87)
+* **`POST /qcm/sessions/start`** (`201 Created`) : Démarre une session QCM adaptative de `5` à `10` questions (`school_code`, `question_count`, `filiere` optionnelle) pour un candidat authentifié `PREINSCRIBED` depuis la banque validée `SA-86`, en stockant l'état actif dans Redis (`qcm:session:{session_id}`) et en **masquant strictement `correct_option` et `explanation`** dans toutes les réponses client (anti-triche).
+* **`GET /qcm/sessions/{session_id}`** (`200 OK`) : Retourne l'avancement, la difficulté adaptée courante (`easy | medium | hard`) et la question en cours (accès exclusif au candidat propriétaire ; `403 Forbidden` en cas d'accès croisé).
+* **`POST /qcm/sessions/{session_id}/answer`** (`200 OK`) : Enregistre une réponse progressive (`question_id`, `selected_option`), évalue la justesse côté serveur uniquement sans exposer la correction, adapte la difficulté de la question suivante (`easy <-> medium <-> hard`) et équilibre les catégories (`logical_reasoning`, `domain_prerequisites`, `academic_motivation`).
+* **`POST /qcm/sessions/{session_id}/submit`** (`200 OK`) : Finalise la session (après réponses progressives ou soumission groupée), persiste atomiquement `<school>.qcm_results`, fait passer `core.candidate`, `core.preinscription` et `<school>.dossiers` à `QCM_DONE`, écrit l'audit sans PII et insère l'événement `core.outbox` `"qcm_completed"` pour JARVIS (avec point d'extension pour l'évaluation `SA-88` — aucune décision d'admission automatisée).
 
 ---
 

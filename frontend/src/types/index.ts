@@ -269,6 +269,55 @@ export interface PreinscriptionListResponse {
   items: Preinscription[];
 }
 
+export type QcmDifficulty = 'easy' | 'medium' | 'hard';
+export type QcmCategory = 'logical_reasoning' | 'domain_prerequisites' | 'academic_motivation';
+export type QcmOptionKey = 'A' | 'B' | 'C' | 'D';
+export type QcmSessionStatus = 'IN_PROGRESS' | 'SUBMITTED';
+
+export interface QcmQuestionPublic {
+  id: string;
+  school_code: SchoolCodeLower;
+  filiere: string;
+  track_category: QcmCategory;
+  difficulty: QcmDifficulty;
+  question_text: string;
+  options: Record<QcmOptionKey, string>;
+}
+
+export interface QcmSessionStartRequest {
+  school_code: SchoolCodeLower;
+  question_count?: number;
+  filiere?: string | null;
+  seed?: number | null;
+}
+
+export interface QcmAnswerRequest {
+  question_id: string;
+  selected_option: QcmOptionKey;
+}
+
+export interface QcmSessionResponse {
+  session_id: string;
+  candidate_id: string;
+  dossier_id: string;
+  preinscription_id: string;
+  school_code: SchoolCodeLower;
+  status: QcmSessionStatus;
+  total_questions: number;
+  answered_count: number;
+  current_difficulty: QcmDifficulty;
+  current_question?: QcmQuestionPublic | null;
+  asked_questions: QcmQuestionPublic[];
+  answered_question_ids: string[];
+  started_at: string;
+  updated_at: string;
+  submitted_at?: string | null;
+  qcm_result_id?: string | null;
+  score_pct?: number | null;
+  candidate_status: CandidateStatus;
+  hitl_notice: string;
+}
+
 /**
  * Academic Program Catalog Entry (UI summary & live backend catalog)
  */
