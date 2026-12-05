@@ -44,6 +44,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
 
   const code = otpDigits.join('');
 
+  const resetModalState = () => {
+    setStep('EMAIL');
+    setOtpDigits(Array(OTP_LENGTH).fill(''));
+    setFeedback(null);
+    setErrorMsg(null);
+  };
+
+  const handleClose = () => {
+    resetModalState();
+    onClose();
+  };
+
   const fillOtpFromString = (raw: string) => {
     const clean = raw.replace(/\D/g, '').slice(0, OTP_LENGTH);
     const next = Array(OTP_LENGTH).fill('');
@@ -124,6 +136,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         fullName,
         acceptConsent,
       });
+      resetModalState();
       onSuccess(session);
       onClose();
     } catch (err: unknown) {
@@ -138,7 +151,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
       dir={dir}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-[#0F2A5F]/45 backdrop-blur-md"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) handleClose();
       }}
     >
       <div className="bg-white rounded-3xl shadow-2xl shadow-[#0F2A5F]/25 border border-white/80 w-full max-w-3xl overflow-hidden relative animate-modal-enter grid grid-cols-1 md:grid-cols-12">
@@ -217,7 +230,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
               </div>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 aria-label={t.cancel}
                 className="p-2 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
               >

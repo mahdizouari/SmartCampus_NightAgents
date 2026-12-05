@@ -204,15 +204,15 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
     starterPrompts: [
       {
         label: 'Engineering & Bachelor tracks at IIT',
-        prompt: 'Quelles sont les filières d’ingénieur et licences à l’IIT ?',
+        prompt: 'What engineering and bachelor programs are offered at IIT?',
       },
       {
         label: 'Compare Prep Cycle vs Bachelor',
-        prompt: 'Compare Prépa vs Licence à l’IIT pour un bachelier.',
+        prompt: 'Compare the Preparatory Cycle vs Bachelor program at IIT for a high school graduate.',
       },
       {
         label: 'Business programs at ISB',
-        prompt: 'Quelles sont les licences disponibles à l’ISB ?',
+        prompt: 'What bachelor programs are available at ISB?',
       },
     ],
     inputPlaceholder: 'Ask your question (English, French, Arabic, or Derja)...',
