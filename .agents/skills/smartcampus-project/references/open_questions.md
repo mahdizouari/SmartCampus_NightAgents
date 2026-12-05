@@ -12,7 +12,6 @@ the item to "Resolved" with the date and answer).
 | U3 | ISB / ISA fees, deadlines & campaign dates | IIT fees published on `iit.tn` are captured in `backend/data/corpus/iit/*.md`; official ISB/ISA fee grids and campaign deadlines remain pending and must be served from DB/corpus tables, never invented. |
 | U4 | `score_compatibilite()` weights & features | Only constraint: academic + stated-interest features only (bias). |
 | U6 | Hosted fallback provider | Groq API used in Sprint 1 prototype; retained only as optional emergency fallback. |
-| U9 | QCM question bank content | Admin-approved bank; content unknown. |
 | U10 | Message templates (emails/SMS) and languages used per channel | RH-approved; content unknown. |
 | U11 | Deployment target (local Docker, cloud, GPU availability) | Local Docker Compose active for dev/demo; final production/GPU hosting TBD. |
 | U12 | Retention durations | v3 table is a *proposal* to validate with NAU administration. |
@@ -42,3 +41,4 @@ the item to "Resolved" with the date and answer).
 - **U7 (2026-12-03 — Repository layout):** Monorepo with `backend/` (Python 3.12, FastAPI, SQLAlchemy async + `asyncpg`, Alembic, `uv`, Ruff, Pytest), `frontend/` (Node.js 20, Next.js / React / TypeScript), `architecture/` design contracts, and `docker-compose.yml` (PostgreSQL 16 + `pgvector`, Redis, FastAPI, Next.js).
 - **U8 (2026-12-03 — Team roster & task ownership):** Groupe 3 "Night Agents" — Mehdi Zouari (Team Lead), Moataz Triki, Yassine Guermazi, Melek Rekik, Youssef Trabelsi. Concrete sprint task assignments are tracked live on GitHub Issues (`gh issue list`).
 - **S1 (2026-12-05 — ISA orientation target):** Melek confirmed that `target_schools` in SA-78 may include IIT, ISB, and ISA. This resolves the target-school scope for the candidate orientation dossier; it does not assert that ISA's official program corpus is available.
+- **U9 (2026-12-05 — SA-86 QCM bank content and storage):** Melek approved an original French draft based on generic reasoning and discipline knowledge, not institution-specific admission requirements; it must remain marked as requiring NAU approval before production use. The validated JSON bank is the source of truth and the loader/query/sampling service reads it directly. No database question-bank schema is introduced because one is not specified; the existing school `qcm_results` tables continue to store candidate results.
