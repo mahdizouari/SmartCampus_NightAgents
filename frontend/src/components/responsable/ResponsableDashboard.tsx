@@ -187,8 +187,8 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
       setEditingProgram(null);
       setBdFeedback(
         res.syncedBackend
-          ? `Formation ${res.item.code} mise à jour dans PostgreSQL (core.program).`
-          : `Formation ${res.item.code} mise à jour en aperçu local (connectez un compte Responsable OTP pour persister en base).`,
+          ? `Formation ${res.item.code} mise à jour dans le catalogue officiel.`
+          : `Formation ${res.item.code} mise à jour en aperçu local (connectez un compte Responsable pour enregistrer en base).`,
       );
     } catch (err: unknown) {
       setBdError(formatErrorMessage(err));
@@ -239,8 +239,8 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
       setDocFile(null);
       setBdFeedback(
         res.syncedBackend
-          ? `Document officiel ${res.item.code} enregistré et mis en file d’indexation RAG (SA-56).`
-          : `Document ${res.item.code} ajouté en aperçu local (connectez un compte Responsable OTP pour persister dans knowledge.corpus_documents).`,
+          ? `Document officiel ${res.item.code} enregistré et mis en file d’indexation.`
+          : `Document ${res.item.code} ajouté en aperçu local (connectez un compte Responsable pour enregistrer en base).`,
       );
     } catch (err: unknown) {
       setBdError(formatErrorMessage(err));
@@ -318,44 +318,46 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5">
       {/* Top Section */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold text-slate-900">Portail Responsable NAU</h1>
-            <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-xs font-bold border border-emerald-200 flex items-center gap-1">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tracking-tight">
+              Portail Responsable NAU
+            </h1>
+            <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-[#0F766E] text-xs font-bold border border-teal-200 flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5" />
-              Décision Humaine &amp; Suivi BD
+              Décision Humaine &amp; Catalogue
             </span>
           </div>
-          <p className="text-sm text-slate-700 mt-1 font-medium">
-            Supervision des candidatures IIT / ISB / ISA, signature officielle des décisions
-            d’admission et mise à jour directe du catalogue et du corpus RAG.
+          <p className="text-xs sm:text-sm text-slate-600 mt-1 font-medium">
+            Supervision des candidatures IIT · ISB · ISA, validation finale des admissions et
+            mise à jour des sources officielles.
           </p>
         </div>
 
         {/* HITL Rule reminder box */}
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start gap-2.5 max-w-md">
-          <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 flex-shrink-0" />
+        <div className="bg-amber-50/90 border border-amber-200/90 rounded-2xl p-3 flex items-start gap-2.5 max-w-md">
+          <AlertTriangle className="w-4 h-4 text-[#D97706] mt-0.5 flex-shrink-0" />
           <p className="text-xs text-amber-900 leading-snug font-medium">
-            <strong>Règle d’Or SmartCampus :</strong> Aucun agent IA n’admet ou ne refuse un
-            Candidat. Le Responsable supervise la base officielle et signe seul la décision finale.
+            <strong>Validation Humaine :</strong> le Responsable NAU signe seul les décisions
+            d’admission, d’attente ou de refus.
           </p>
         </div>
       </div>
 
       {/* Staff Authentication Banner if currently in Visitor / Candidate mode */}
       {(!session || session.role !== 'RESPONSABLE') && onOpenAuth && (
-        <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900">
+        <div className="bg-blue-50/80 border border-blue-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#0F2A5F]">
           <span>
-            Vous consultez le portail en mode aperçu. Connectez-vous en tant que{' '}
-            <strong>Responsable</strong> pour persister vos mises à jour catalogue / RAG en base PostgreSQL.
+            Mode aperçu actif. Identifiez-vous en tant que <strong>Responsable</strong> pour
+            enregistrer vos modifications en base.
           </span>
           <button
             type="button"
             onClick={onOpenAuth}
-            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold transition-colors"
+            className="px-3.5 py-1.5 bg-[#0F2A5F] hover:bg-[#173B80] text-white rounded-xl font-semibold transition-colors"
           >
             Identification Responsable
           </button>
@@ -375,7 +377,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
             }`}
           >
             <Users className="w-4 h-4" />
-            <span>Dossiers Candidats &amp; Décisions HITL ({dossiers.length})</span>
+            <span>Dossiers Candidats ({dossiers.length})</span>
           </button>
           <button
             type="button"
@@ -387,7 +389,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
             }`}
           >
             <Database className="w-4 h-4" />
-            <span>Catalogue &amp; Corpus BD (Update / Suivi BD)</span>
+            <span>Catalogue &amp; Sources Officielles</span>
           </button>
         </div>
 
@@ -587,7 +589,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
               <div className="flex items-center gap-2">
                 <BookOpen className="w-4 h-4 text-emerald-600" />
                 <h2 className="text-sm font-bold text-slate-900">
-                  Corpus Documentaire Officiel RAG (core.documents · pgvector bge-m3 1024d)
+                  Base Documentaire Officielle NAU
                 </h2>
               </div>
               <span className="text-xs font-semibold text-slate-600">
@@ -669,7 +671,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-blue-600" />
                 <h2 className="text-sm font-bold text-slate-900">
-                  Catalogue des Formations &amp; Sources Officielles (core.program)
+                  Catalogue des Formations &amp; Sources Officielles
                 </h2>
               </div>
               <span className="text-xs font-semibold text-slate-600">
@@ -746,7 +748,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
       {/* Modal 1: 1-Page Synthesis Brief */}
       {activeDossier && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-2xl overflow-hidden animate-modal-enter">
             <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50">
               <div>
                 <div className="flex items-center gap-2">
@@ -860,7 +862,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
       {/* Modal 2: Human Decision Submission (Admissions HITL) */}
       {decisionDossier && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg overflow-hidden animate-modal-enter">
             <div className="p-5 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-slate-900 text-base">
@@ -944,7 +946,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
                 <button
                   type="submit"
                   disabled={submittingDecision}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors"
+                  className="px-4 py-2 bg-[#0F2A5F] hover:bg-[#173B80] text-white rounded-xl text-xs font-bold shadow-xs transition-colors"
                 >
                   {submittingDecision ? 'Enregistrement...' : 'Signer et notifier le Candidat'}
                 </button>
@@ -964,7 +966,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
                   Ajouter un Document Officiel au Corpus RAG
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Indexation versionnée SHA-256 (SA-49 / SA-56) pilotée par le Responsable
+                  Indexation versionnée pilotée par le Responsable NAU
                 </p>
               </div>
               <button
@@ -1134,7 +1136,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
                   Mettre à jour la formation ({editingProgram.code})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Mise à jour directe de core.program par le Responsable ({editingProgram.school_code.toUpperCase()})
+                  Mise à jour du catalogue officiel ({editingProgram.school_code.toUpperCase()})
                 </p>
               </div>
               <button
@@ -1217,7 +1219,7 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
                 <button
                   type="submit"
                   disabled={savingProgram}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold"
+                  className="px-4 py-2 bg-[#0F2A5F] hover:bg-[#173B80] text-white rounded-xl font-bold"
                 >
                   {savingProgram ? 'Sauvegarde...' : 'Enregistrer en BD'}
                 </button>

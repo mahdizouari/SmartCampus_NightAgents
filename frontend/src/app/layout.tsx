@@ -1,21 +1,30 @@
 import type { Metadata } from 'next';
-import { Geist, Geist_Mono } from 'next/font/google';
+import { JetBrains_Mono, Noto_Sans_Arabic, Plus_Jakarta_Sans } from 'next/font/google';
+import { LanguageProvider } from '@/lib/i18n';
 import './globals.css';
 
-const geistSans = Geist({
-  variable: '--font-geist-sans',
+const jakartaSans = Plus_Jakarta_Sans({
+  variable: '--font-sans',
   subsets: ['latin'],
+  weight: ['400', '500', '600', '700', '800'],
 });
 
-const geistMono = Geist_Mono({
-  variable: '--font-geist-mono',
+const notoArabic = Noto_Sans_Arabic({
+  variable: '--font-arabic',
+  subsets: ['arabic'],
+  weight: ['400', '500', '600', '700'],
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  variable: '--font-mono',
   subsets: ['latin'],
+  weight: ['400', '500', '600'],
 });
 
 export const metadata: Metadata = {
   title: 'SmartCampus AI — Orientation & Admission IIT · ISB · ISA',
   description:
-    'Plateforme agentique multilingue et multimodale d’orientation et d’admission universitaire (Groupe 3 Night Agents, NAU 2026/2027).',
+    'Assistant intelligent multilingue (FR · العربية · Derja · Arabizi) et multimodal d’orientation et d’admission universitaire — Groupe NAU Sfax.',
 };
 
 export default function RootLayout({
@@ -24,9 +33,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="fr" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col bg-slate-50 text-slate-900 font-sans selection:bg-blue-100 selection:text-blue-900">
-        {children}
+    <html
+      lang="fr"
+      className={`light ${jakartaSans.variable} ${notoArabic.variable} ${jetbrainsMono.variable} h-full antialiased`}
+    >
+      <body className="min-h-full bg-[#F8FAFC] text-[#0F172A] font-sans selection:bg-blue-100 selection:text-[#0F2A5F]">
+        <LanguageProvider>{children}</LanguageProvider>
       </body>
     </html>
   );

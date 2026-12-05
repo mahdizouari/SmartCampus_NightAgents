@@ -5,15 +5,11 @@ import {
   Send,
   Mic,
   Paperclip,
-  Sparkles,
   StopCircle,
-  RefreshCw,
+  RotateCcw,
   X,
   AlertCircle,
-  Globe,
-  School,
-  UserCheck,
-  Compass,
+  Sparkles,
 } from 'lucide-react';
 import {
   CampusScope,
@@ -26,14 +22,17 @@ import {
 import { chatService } from '@/services/chat-service';
 import { documentService } from '@/services/document-service';
 import { voiceNoteService } from '@/services/voice-note-service';
+import { useLanguage } from '@/lib/i18n';
 import { ChatMessageItem } from './ChatMessageItem';
 import { VoiceNoteReviewCard } from './VoiceNoteReviewCard';
+import { VisionMascot, VisionMascotState } from './VisionMascot';
 
 interface ChatContainerProps {
   session: UserSession;
   onOpenAuth: () => void;
   onTrackSelected?: (track: TrackRecommendation) => void;
   onStatusChange?: (status: CandidateStatus) => void;
+  onNewChat?: () => void;
 }
 
 interface ReviewState {
@@ -44,24 +43,32 @@ interface ReviewState {
   recordingSeconds: number;
 }
 
+let localMsgCounter = 0;
+function nextLocalMsgId(prefix: string): string {
+  localMsgCounter += 1;
+  return `${prefix}-${localMsgCounter}`;
+}
+
 export const ChatContainer: React.FC<ChatContainerProps> = ({
   session,
   onOpenAuth,
   onTrackSelected,
   onStatusChange,
+  onNewChat,
 }) => {
+  const { t } = useLanguage();
   const [messages, setMessages] = useState<ChatMessage[]>(() => chatService.getLocalHistory());
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [uploadingTranscript, setUploadingTranscript] = useState(false);
 
-  // Voice note recording state
+  // Voice note state
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [voiceMode, setVoiceMode] = useState<VoiceNoteMode>('auto');
-  const [campusScope, setCampusScope] = useState<CampusScope>('all');
   const [recordedAudioBlob, setRecordedAudioBlob] = useState<Blob | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
+  const [showSpeakingBurst, setShowSpeakingBurst] = useState(false);
 
   // Voice note review state (Step 1 -> Step 2)
   const [reviewState, setReviewState] = useState<ReviewState | null>(null);
@@ -70,59 +77,95 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
 
   const endOfChatRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const speakingTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const sendingRef = useRef<boolean>(false);
   const recordingSecondsRef = useRef<number>(0);
   const recordingCancelledRef = useRef<boolean>(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
+  const hasConversation = messages.length > 0;
+  const lastMsg = messages[messages.length - 1];
+
+  const mascotState: VisionMascotState = isRecording
+    ? 'listening'
+    : sending || uploadingTranscript || isTranscribing || isProcessingVoice
+    ? 'thinking'
+    : lastMsg?.sender === 'vision' && (lastMsg.recommendations?.length ?? 0) > 0
+    ? 'celebrating'
+    : showSpeakingBurst
+    ? 'speaking'
+    : 'idle';
+
   useEffect(() => {
-    endOfChatRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending, uploadingTranscript, reviewState, isRecording]);
+    if (hasConversation) {
+      endOfChatRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages.length, sending, uploadingTranscript, reviewState, isRecording, hasConversation]);
+
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.style.height = `${Math.min(140, Math.max(44, textareaRef.current.scrollHeight))}px`;
+    }
+  }, [input]);
 
   useEffect(() => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
+      if (speakingTimerRef.current) clearTimeout(speakingTimerRef.current);
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       }
     };
   }, []);
 
-  const quickPrompts = [
-    'Quelles sont les filières d’ingénieur et licences à l’IIT ?',
-    'Je suis parent d’élève : quelles formations pour un Bac Mathématiques ?',
-    '3aslema! Nheb na3ref kifech nsajel fi l’IIT wala l’ISB',
-    'شنوة الشروط باش نتقبل في مرحلة تكوين المهندسين؟',
-  ];
+  const triggerSpeakingPulse = () => {
+    setShowSpeakingBurst(true);
+    if (speakingTimerRef.current) clearTimeout(speakingTimerRef.current);
+    speakingTimerRef.current = setTimeout(() => setShowSpeakingBurst(false), 2600);
+  };
 
   const handleSend = async (customText?: string, isVoiceNote = false) => {
-    const textToSend = customText || input;
-    if (!textToSend.trim() && !isVoiceNote) return;
+    const rawText = customText !== undefined ? customText : input;
+    const textToSend = rawText.trim();
+    if (sendingRef.current || (!textToSend && !isVoiceNote)) return;
 
+    sendingRef.current = true;
     setInput('');
+    setMicError(null);
     setSending(true);
 
+    // Single source of truth: append user message ONCE in chatService & React state
+    const userMsg = chatService.addUserMessage(textToSend, isVoiceNote);
+    setMessages((prev) => [...prev, userMsg]);
+
     try {
-      const botReply = await chatService.sendMessage({
-        message: textToSend,
-        isVoice: isVoiceNote,
-        campus_scope: campusScope,
-      });
-      setMessages([...chatService.getLocalHistory()]);
+      const botReply = await chatService.sendMessage(
+        {
+          message: textToSend,
+          isVoice: isVoiceNote,
+          campus_scope: 'all',
+        },
+        { skipAppendUser: true },
+      );
+      setMessages((prev) => [...prev, botReply]);
+      triggerSpeakingPulse();
       if (botReply.candidateStatus) {
         onStatusChange?.(botReply.candidateStatus);
       }
+    } catch (err: unknown) {
+      setMicError(err instanceof Error ? err.message : t.sendError);
     } finally {
+      sendingRef.current = false;
       setSending(false);
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
     }
   };
 
-  /**
-   * Opens the native transcript file picker for an authenticated Candidate,
-   * or prompts Give-or-Keep login if the user is still a Visitor.
-   */
   const triggerTranscriptUploadPicker = () => {
     if (session.isAnonymous) {
       onOpenAuth();
@@ -131,10 +174,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     fileInputRef.current?.click();
   };
 
-  /**
-   * Uploads selected transcript file to `/api/v1/documents/extract-and-sync-transcript`
-   * and appends VISION 1.4_Reader's structured extraction card in chat.
-   */
   const handleTranscriptFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -147,9 +186,9 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
 
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const uploadTurn: ChatMessage = {
-      id: `usr-doc-${Date.now()}`,
+      id: nextLocalMsgId('usr-doc'),
       sender: 'user',
-      content: `Dépôt du relevé officiel pour extraction VLM : ${file.name}`,
+      content: `${file.name}`,
       timestamp: timeStr,
     };
     chatService.appendMessage(uploadTurn);
@@ -160,39 +199,34 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     try {
       const syncResult = await documentService.extractAndSyncTranscript(file);
       const readerMsg: ChatMessage = {
-        id: `vis-vlm-${Date.now()}`,
+        id: nextLocalMsgId('vis-vlm'),
         sender: 'vision',
         subAgent: '1.4_Reader',
         actorStage: 'CANDIDATE',
         candidateStatus: 'AUTHENTICATED',
         content: syncResult.needs_manual_review
-          ? `J’ai analysé votre relevé (${file.name}) et pré-rempli votre profil Candidat (${syncResult.grades_persisted_count} matières détectées). Certains champs requièrent votre confirmation avant validation finale.`
-          : `Votre relevé officiel (${file.name}) a été extrait et synchronisé avec succès dans votre dossier Candidat (${syncResult.grades_persisted_count} matières enregistrées).`,
+          ? t.transcriptNeedsReviewMsg(file.name, syncResult.grades_persisted_count)
+          : t.transcriptSavedMsg(file.name, syncResult.grades_persisted_count),
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         transcriptSummary: syncResult,
       };
       chatService.appendMessage(readerMsg);
       setMessages([...chatService.getLocalHistory()]);
+      triggerSpeakingPulse();
       onStatusChange?.('AUTHENTICATED');
     } catch (err: unknown) {
-      const errText =
-        err instanceof Error
-          ? err.message
-          : 'Impossible d’extraire le relevé officiel (vérifiez votre connexion Candidat ou le format PDF/PNG/JPG).';
+      const errText = err instanceof Error ? err.message : t.transcriptExtractError;
       setMicError(errText);
     } finally {
       setUploadingTranscript(false);
     }
   };
 
-  /**
-   * Starts microphone capture with MediaRecorder and error handling.
-   */
   const startVoiceRecording = async () => {
     setMicError(null);
 
     if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setMicError('L’enregistrement audio n’est pas supporté sur ce navigateur.');
+      setMicError(t.micUnsupportedError);
       return;
     }
 
@@ -236,7 +270,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
           type: recorder.mimeType || 'audio/webm',
         });
         setRecordedAudioBlob(audioBlob);
-        await executeTranscription(audioBlob, voiceMode, campusScope, elapsedSeconds);
+        await executeTranscription(audioBlob, voiceMode, 'all', elapsedSeconds);
       };
 
       recordingCancelledRef.current = false;
@@ -253,7 +287,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
       if (err instanceof Error) {
         if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
           setMicError(
-            'Accès au microphone refusé. Veuillez autoriser l’accès au micro dans votre navigateur.',
+            'Accès au microphone refusé. Autorisez le microphone dans votre navigateur.',
           );
         } else if (err.name === 'NotFoundError') {
           setMicError('Aucun microphone détecté sur cet appareil.');
@@ -312,7 +346,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         recordingSeconds: seconds,
       });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erreur de transcription Whisper.';
+      const msg = err instanceof Error ? err.message : t.micTranscriptionError;
       setMicError(msg);
     } finally {
       setIsTranscribing(false);
@@ -341,13 +375,14 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         mode: reviewState.mode,
       });
       setMessages([...chatService.getLocalHistory()]);
+      triggerSpeakingPulse();
       if (botMsg.candidateStatus) {
         onStatusChange?.(botMsg.candidateStatus);
       }
       setReviewState(null);
       setRecordedAudioBlob(null);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erreur de traitement LLM.';
+      const msg = err instanceof Error ? err.message : t.voiceProcessError;
       setMicError(msg);
     } finally {
       setIsProcessingVoice(false);
@@ -368,28 +403,30 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
       if (session.isAnonymous) {
         onOpenAuth();
       } else if (action === 'BOOK_SLOT') {
-        void handleSend('Je souhaite consulter les créneaux d’entretien disponibles.');
+        void handleSend(t.bookSlotAutoMsg);
       } else {
-        void handleSend('Je confirme ma sélection de filières pour mon dossier Candidat.');
+        void handleSend(t.confirmShortlistAutoMsg);
       }
     }
   };
 
-  const modeLabels: Record<VoiceNoteMode, string> = {
-    auto: 'Auto',
-    derja: 'Derja (تونسي)',
-    ar: 'العربية',
-    fr: 'Français',
+  const handleResetConversation = () => {
+    if (onNewChat) {
+      onNewChat();
+    } else {
+      chatService.resetHistory();
+      setMessages([...chatService.getLocalHistory()]);
+    }
   };
 
   const senderLabel = session.isAnonymous
-    ? 'Visiteur'
+    ? t.visitorLabel
     : session.role === 'RESPONSABLE'
-    ? `Resp. ${session.school || 'NAU'}`
-    : 'Candidat';
+    ? session.school || 'NAU'
+    : t.candidateLabel;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-8rem)] max-w-5xl mx-auto bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+    <div className="flex flex-col flex-1 min-h-0 w-full">
       {/* Hidden file picker for VLM Transcript Extraction */}
       <input
         ref={fileInputRef}
@@ -399,92 +436,132 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         className="hidden"
       />
 
-      {/* Top Banner — Dynamic Visitor -> Candidate Lifecycle Indicator */}
-      <div className="bg-slate-50 border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 font-medium">
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span className="font-semibold text-slate-800">Superviseur VISION en ligne</span>
-          <span className="text-slate-400 hidden sm:inline">|</span>
-          <span className="text-slate-700 hidden sm:inline">
-            Français · Derja تونسي · Arabizi
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          {session.isAnonymous ? (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-[11px]">
-              <Compass className="w-3 h-3 text-amber-600" />
-              Mode : Visiteur (Sans compte · Élève ou Parent)
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold text-[11px]">
-              <UserCheck className="w-3 h-3 text-emerald-600" />
-              {session.role === 'RESPONSABLE'
-                ? `Mode : Responsable (${session.school || 'NAU'})`
-                : `Mode : Candidat (Vérifié${session.sessionMerged ? ' · Session fusionnée' : ''})`}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setMessages([...chatService.getLocalHistory()]);
-            }}
-            title="Rafraîchir"
-            className="p-1 hover:bg-slate-200 rounded text-slate-500"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Message List */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
-        {messages.map((m) => (
-          <ChatMessageItem
-            key={m.id}
-            message={m}
-            senderLabel={senderLabel}
-            onActionTrigger={handleActionTrigger}
-            onSelectTrack={onTrackSelected}
-          />
-        ))}
-
-        {sending && (
-          <div className="flex items-center gap-2 text-xs text-blue-600 font-medium bg-blue-50/60 p-3 rounded-xl w-fit">
-            <Sparkles className="w-4 h-4 animate-spin text-blue-600" />
-            <span>VISION analyse votre demande et consulte le catalogue officiel...</span>
-          </div>
-        )}
-
-        {uploadingTranscript && (
-          <div className="flex items-center gap-2 text-xs text-emerald-700 font-medium bg-emerald-50 p-3 rounded-xl border border-emerald-200 w-fit">
-            <Sparkles className="w-4 h-4 animate-spin text-emerald-600" />
-            <span>
-              Agent 1.4_Reader (VLM) extrait les matières, coefficients et scores de confiance du relevé...
-            </span>
-          </div>
-        )}
-
-        <div ref={endOfChatRef} />
-      </div>
-
-      {/* Error Notification */}
-      {micError && (
-        <div className="mx-4 mb-2 p-3 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between text-xs text-red-700">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
-            <span>{micError}</span>
+      {/* Minimal Floating Top Action (only once a conversation starts) */}
+      {hasConversation && (
+        <div className="max-w-3xl w-full mx-auto px-4 pt-3 pb-1 flex items-center justify-between gap-2 flex-shrink-0">
+          <div className="flex items-center gap-2 bg-white/85 backdrop-blur-sm px-2.5 py-1 rounded-full border border-white/80 shadow-2xs">
+            <VisionMascot state={mascotState} size="sm" />
+            <span className="text-xs font-bold text-[#163F82]">VISION</span>
           </div>
           <button
             type="button"
-            onClick={() => setMicError(null)}
-            className="p-1 hover:bg-red-100 rounded text-red-600"
+            onClick={handleResetConversation}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-[#163F82] bg-white/90 hover:bg-white border border-slate-200/90 hover:border-[#1B4D9B]/40 rounded-full shadow-2xs transition-colors"
           >
-            <X className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>{t.newChat}</span>
           </button>
         </div>
       )}
 
-      {/* Step 2: Inline Editable Review Card (Whisper STT Output) */}
+      {/* Main Area over Live IIT Sfax Drone Video Background (zero scroll on Welcome view) */}
+      <div
+        className={`flex-1 px-4 ${
+          hasConversation
+            ? 'overflow-y-auto scrollbar-thin py-4'
+            : 'overflow-hidden py-2 flex items-center justify-center'
+        }`}
+      >
+        {!hasConversation ? (
+          /* Clean Flagship Welcome Hero Floating Over Crystal-Sharp IIT Sfax Video */
+          <div className="max-w-3xl w-full mx-auto flex flex-col items-center justify-center text-center space-y-4 animate-msg-enter">
+            <VisionMascot state={mascotState} size="lg" />
+
+            <div className="space-y-2.5 max-w-2xl w-full bg-white/88 backdrop-blur-md px-6 sm:px-8 py-4 sm:py-5 rounded-3xl border border-white/95 shadow-2xl shadow-[#0F2A5F]/15">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1B4D9B]/10 border border-[#E5AD06]/70 text-[11px] font-bold tracking-wide text-[#163F82]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#E5AD06]" />
+                <span>We inspire minds!</span>
+              </div>
+              <h1 className="text-xl sm:text-2xl lg:text-[26px] font-extrabold text-[#0F172A] tracking-tight sm:whitespace-nowrap">
+                {t.welcomeGreeting}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-xl mx-auto">
+                {t.welcomeSubtitle}
+              </p>
+            </div>
+
+            {/* 3 Crisp Starter Pills (FR / EN / AR) */}
+            <div className="flex flex-wrap items-center justify-center gap-2 max-w-2xl">
+              {t.starterPrompts.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => void handleSend(item.prompt)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/94 hover:bg-white text-xs sm:text-sm font-semibold text-[#163F82] border border-white hover:border-[#E5AD06] shadow-md shadow-[#0F2A5F]/10 hover:shadow-lg hover:-translate-y-0.5 transition-all"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#E5AD06] flex-shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          /* Floating Frosted-White Editorial Chat Panel over Live IIT Video */
+          <div className="max-w-3xl mx-auto bg-white/93 backdrop-blur-xl border border-white/90 rounded-3xl shadow-2xl shadow-[#0F2A5F]/15 px-4 sm:px-7 py-5 sm:py-6 space-y-5">
+            {messages.map((m) => (
+              <ChatMessageItem
+                key={m.id}
+                message={m}
+                senderLabel={senderLabel}
+                onActionTrigger={handleActionTrigger}
+                onSelectTrack={onTrackSelected}
+              />
+            ))}
+
+            {sending && (
+              <div className="flex items-start gap-3 animate-msg-enter">
+                <VisionMascot state="thinking" size="sm" interactive={false} />
+                <div className="px-4 py-3 rounded-2xl rounded-tl-sm bg-white/95 backdrop-blur-sm border border-blue-200/80 shadow-xs flex items-center gap-2.5 text-xs font-medium text-[#163F82]">
+                  <span className="flex gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#1B4D9B] animate-bounce" />
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-[#E5AD06] animate-bounce"
+                      style={{ animationDelay: '0.15s' }}
+                    />
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-[#1B4D9B] animate-bounce"
+                      style={{ animationDelay: '0.3s' }}
+                    />
+                  </span>
+                  <span>{t.thinking}</span>
+                </div>
+              </div>
+            )}
+
+            {uploadingTranscript && (
+              <div className="flex items-start gap-3 animate-msg-enter">
+                <VisionMascot state="thinking" size="sm" interactive={false} />
+                <div className="px-4 py-3 rounded-2xl rounded-tl-sm bg-emerald-50/95 border border-emerald-200 text-xs font-medium text-emerald-800">
+                  {t.uploadingVlm}
+                </div>
+              </div>
+            )}
+
+            <div ref={endOfChatRef} />
+          </div>
+        )}
+      </div>
+
+      {/* Error Notification */}
+      {micError && (
+        <div className="max-w-3xl w-full mx-auto px-4 pb-2">
+          <div className="p-3 bg-red-50/95 backdrop-blur-sm border border-red-200 rounded-2xl flex items-center justify-between text-xs text-red-700 shadow-xs">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 flex-shrink-0" />
+              <span>{micError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMicError(null)}
+              className="p-1 hover:bg-red-100 rounded-lg text-red-600"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Voice Note Step-2 Review Card */}
       {reviewState && (
         <VoiceNoteReviewCard
           transcript={reviewState.transcript}
@@ -506,177 +583,114 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         />
       )}
 
-      {/* Quick Prompts */}
-      {!reviewState && (
-        <div className="px-4 py-2 bg-slate-50/50 border-t border-slate-100 flex items-center gap-2 overflow-x-auto scrollbar-none">
-          <span className="text-[11px] font-semibold text-slate-700 uppercase flex-shrink-0">
-            Suggestions :
-          </span>
-          {quickPrompts.map((prompt, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => void handleSend(prompt)}
-              className="text-xs bg-white hover:bg-blue-50 hover:text-blue-700 hover:border-blue-300 text-slate-700 px-3 py-1 rounded-full border border-slate-200 transition-colors whitespace-nowrap shadow-2xs"
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Input Bar */}
-      <div className="p-3 sm:p-4 bg-white border-t border-slate-200">
-        {isRecording ? (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-red-50 border-2 border-red-200 rounded-xl px-4 py-3 text-red-700 shadow-sm animate-pulse">
-            <div className="flex items-center gap-3">
-              <span className="w-3.5 h-3.5 rounded-full bg-red-600 animate-ping" />
-              <div>
-                <span className="text-xs font-bold text-red-900 block">
-                  Enregistrement en cours : {recordingSeconds}s
-                </span>
-                <span className="text-[11px] text-red-700">
-                  Parlez naturellement en Français, Derja tunisienne ou Arabe
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 text-xs">
-              <span className="px-2 py-0.5 bg-white border border-red-200 text-red-800 rounded-md font-semibold text-[11px]">
-                {modeLabels[voiceMode]}
-              </span>
-              <span className="px-2 py-0.5 bg-white border border-red-200 text-red-800 rounded-md font-semibold text-[11px]">
-                {campusScope === 'all' ? 'Tous campus' : campusScope}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={cancelVoiceRecording}
-                className="px-2.5 py-1.5 text-xs text-red-700 hover:bg-red-100 rounded-lg font-semibold transition-colors"
-              >
-                Annuler
-              </button>
-              <button
-                type="button"
-                onClick={stopVoiceRecording}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold shadow-xs transition-colors"
-              >
-                <StopCircle className="w-4 h-4" />
-                <span>Terminer et transcrire (Whisper)</span>
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {/* Context Filters Row */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pb-1">
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium text-slate-600 flex items-center gap-1">
-                  <Globe className="w-3 h-3 text-blue-600" />
-                  Mode vocal :
-                </span>
-                <div className="flex items-center bg-slate-100 p-0.5 rounded-lg">
-                  {(['auto', 'derja', 'ar', 'fr'] as VoiceNoteMode[]).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setVoiceMode(m)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-all ${
-                        voiceMode === m
-                          ? 'bg-white text-blue-700 shadow-2xs font-semibold'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {modeLabels[m]}
-                    </button>
-                  ))}
+      {/* ChatGPT-Inspired Clean Floating Composer */}
+      <div className="px-4 pb-4 pt-1 flex-shrink-0">
+        <div className="max-w-3xl mx-auto">
+          {isRecording ? (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white/95 backdrop-blur-md border-2 border-red-200 rounded-3xl px-5 py-3 text-red-700 shadow-xl shadow-red-500/10">
+              <div className="flex items-center gap-3">
+                <span className="w-3 h-3 rounded-full bg-red-600 animate-ping" />
+                <div>
+                  <span className="text-xs font-bold text-[#0F172A] block">
+                    {t.recordingTitle} · {recordingSeconds}s
+                  </span>
+                  <span className="text-[11px] text-slate-500">{t.recordingHint}</span>
                 </div>
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium text-slate-600 flex items-center gap-1">
-                  <School className="w-3 h-3 text-blue-600" />
-                  Campus visé :
-                </span>
-                <div className="flex items-center bg-slate-100 p-0.5 rounded-lg">
-                  {(['all', 'IIT', 'ISB', 'ISA'] as CampusScope[]).map((scope) => (
-                    <button
-                      key={scope}
-                      type="button"
-                      onClick={() => setCampusScope(scope)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-all ${
-                        campusScope === scope
-                          ? 'bg-blue-600 text-white shadow-2xs font-semibold'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {scope === 'all' ? 'Tous' : scope}
-                    </button>
-                  ))}
-                </div>
+                <select
+                  aria-label="Voice language"
+                  value={voiceMode}
+                  onChange={(e) => setVoiceMode(e.target.value as VoiceNoteMode)}
+                  className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-slate-700 focus:outline-hidden"
+                >
+                  <option value="auto">Auto</option>
+                  <option value="derja">Derja</option>
+                  <option value="ar">العربية</option>
+                  <option value="fr">Français</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={cancelVoiceRecording}
+                  className="px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 rounded-xl font-semibold transition-colors"
+                >
+                  {t.cancel}
+                </button>
+                <button
+                  type="button"
+                  onClick={stopVoiceRecording}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors"
+                >
+                  <StopCircle className="w-4 h-4" />
+                  <span>{t.transcribe}</span>
+                </button>
               </div>
             </div>
-
-            <div className="flex items-center gap-2">
+          ) : (
+            <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-slate-200/90 focus-within:border-[#1B4D9B] focus-within:ring-4 focus-within:ring-[#1B4D9B]/15 shadow-xl shadow-[#163F82]/10 transition-all px-3 py-2 flex items-end gap-2">
+              {/* Attach Transcript */}
               <button
                 type="button"
                 disabled={uploadingTranscript}
                 onClick={triggerTranscriptUploadPicker}
-                title={
-                  session.isAnonymous
-                    ? 'Devenir Candidat pour téléverser votre relevé officiel (VLM)'
-                    : 'Téléverser votre relevé de notes officiel (PDF, PNG, JPG)'
-                }
-                className="p-2.5 text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-xl transition-colors border border-slate-200 disabled:opacity-40"
+                title={session.isAnonymous ? t.attachTooltipAnon : t.attachTooltip}
+                className="p-2.5 text-slate-500 hover:text-[#1B4D9B] hover:bg-blue-50/80 rounded-full transition-colors disabled:opacity-40 flex-shrink-0"
               >
                 <Paperclip className="w-4 h-4" />
               </button>
 
-              <button
-                type="button"
-                onClick={startVoiceRecording}
-                disabled={isTranscribing || isProcessingVoice}
-                title="Enregistrer une note vocale (Whisper STT)"
-                className="p-2.5 text-slate-600 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors border border-slate-200 relative group"
-              >
-                <Mic className="w-4 h-4 text-red-600" />
-                <span className="absolute -top-7 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-[10px] py-0.5 px-2 rounded-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-                  Note vocale ({modeLabels[voiceMode]})
-                </span>
-              </button>
-
-              <input
-                type="text"
+              {/* Multiline Auto-Growing Textarea (Enter sends once, Shift+Enter newline) */}
+              <textarea
+                ref={textareaRef}
                 value={input}
                 dir="auto"
+                rows={1}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (
+                    e.key === 'Enter' &&
+                    !e.shiftKey &&
+                    !e.repeat &&
+                    !e.nativeEvent.isComposing
+                  ) {
                     e.preventDefault();
                     void handleSend();
                   }
                 }}
-                placeholder={
-                  session.isAnonymous
-                    ? 'Posez votre question en Visiteur (élève, diplômé ou parent — FR, Derja, Arabizi)...'
-                    : 'Posez votre question ou poursuivez votre préinscription Candidat...'
-                }
-                className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white transition-all placeholder:text-slate-500"
+                placeholder={session.isAnonymous ? t.inputPlaceholder : t.inputPlaceholderAuth}
+                className="flex-1 py-2.5 px-1 text-sm text-[#0F172A] bg-transparent resize-none focus:outline-hidden placeholder:text-slate-400 leading-relaxed max-h-36"
               />
 
+              {/* Voice Input */}
+              <button
+                type="button"
+                onClick={startVoiceRecording}
+                disabled={isTranscribing || isProcessingVoice || sending}
+                title={t.voiceTooltip}
+                className="p-2.5 text-slate-500 hover:text-[#1B4D9B] hover:bg-blue-50/80 rounded-full transition-colors disabled:opacity-40 flex-shrink-0"
+              >
+                <Mic className="w-4 h-4" />
+              </button>
+
+              {/* Circular Send Button */}
               <button
                 type="button"
                 disabled={!input.trim() || sending}
                 onClick={() => void handleSend()}
-                className="p-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white rounded-xl shadow-xs transition-all flex-shrink-0"
+                aria-label={t.send}
+                title={t.send}
+                className="p-2.5 bg-[#1B4D9B] hover:bg-[#163F82] disabled:opacity-35 text-white rounded-full shadow-sm ring-2 ring-transparent hover:ring-[#E5AD06]/60 transition-all flex-shrink-0"
               >
                 <Send className="w-4 h-4" />
               </button>
             </div>
-          </div>
-        )}
+          )}
+
+          <p className="text-[10px] text-center text-slate-600 font-medium mt-2">
+            {t.footerDisclaimer}
+          </p>
+        </div>
       </div>
     </div>
   );
