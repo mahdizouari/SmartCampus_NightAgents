@@ -31,10 +31,11 @@ L'ensemble des URLs de l'API est piloté par variables d'environnement (`.env`) 
 * `/api/v1/documents` : Extraction VLM locale sans clé (`qwen2.5vl:7b` sur Ollama) des relevés tunisiens (Bac & Licence) et synchronisation au profil PostgreSQL (`Bonus-1` & `Bonus-2`).
 * `/api/v1/knowledge/documents` : Gestion du corpus officiel RAG (`SA-49` / `SA-50` / `SA-56`), détection de changements `SHA-256`, versioning immuable, promotion/rollback et suivi des jobs `bge-m3` (`vector(1024)`), alimenté notamment par les 42 documents officiels `https://iit.tn/` (`backend/data/corpus/iit/` + `backend/scripts/sync_iit_corpus.py`).
 * `/api/v1/appointments` : Gestion déterministe des créneaux `core.slot` (`FREE -> HELD -> BOOKED`, `SELECT ... FOR UPDATE`) et des rendez-vous d'entretien `core.appointment` (`JARVIS 2.1_Scheduler` — `SA-83`), reports plafonnés à 2 avec escalade automatique `422 RESCHEDULE_LIMIT_EXCEEDED` vers `core.rh_ticket`, et libération de créneau sur annulation.
+* `/api/v1/preinscriptions` : Dépôt authentifié et suivi des préinscriptions (`1.6_Registrar`, SA-82), avec consentement INPDP, routage vers le schéma de l'école et événement outbox pour JARVIS.
 
 **Modules cibles complémentaires (Sprint 2 / Sprint 3) :**
 * `/api/v1/orientation` : Règles d'éligibilité (`1.3_Gatekeeper`) et `score_compatibilite()` (`1.5_Advisor`).
-* `/api/v1/enrolment` : Soumission atomique de préinscription (`core` + `<school>.dossiers` + `core.outbox`) et QCM ciblé (`1.6_Registrar`).
+* `/api/v1/enrolment` : QCM ciblé (`1.6_Registrar`).
 * `/api/v1/rh` : File d'escalade `Human RH` (`owner in {JARVIS, RH:<user>}`).
 * `/api/v1/responsable` : Disponibilités d'entretiens, suivi des dossiers/briefs 1 page et **décision finale HITL signée (`ADMITTED | WAITLIST | REJECTED`)**.
 
@@ -490,8 +491,13 @@ export type SourceCitation = Citation;
 }
 ```
 
-#### 4.2 `POST /enrolment/pre-inscribe` & `POST /enrolment/qcm/submit` *(Contrat Sprint 2/3)*
-* **`POST /enrolment/pre-inscribe` :** Écriture atomique dans `core` + `<school>.dossiers` (`iit | isb | isa`), passage à `PREINSCRIBED` et insertion de `"pre-inscription submitted"` dans `core.outbox`.
+#### 4.2 Préinscription `1.6_Registrar` *(SA-82)*
+* **`POST /preinscriptions`** (`201 Created`) : Soumission authentifiée avec `program_id` et `school_code` (`iit | isb | isa`). Le backend exige un consentement INPDP `ADMISSION_FOLLOWUP` encore accordé, un niveau d'études renseigné et un relevé `RELEVE_BAC` ou `RELEVE_UNIVERSITAIRE` confirmé par le candidat. Une seule préinscription par candidat et école est autorisée.
+* **Écriture atomique :** crée `core.preinscription` et le dossier dans la table existante `<school>.dossiers`, met à jour `core.candidate.status` vers `PREINSCRIBED`, puis écrit l'audit sans PII et l'événement `core.outbox` `"pre-inscription submitted"` pour JARVIS dans la même transaction. Le `program_id` doit désigner un programme actif de l'école demandée. Aucun agent n'émet une décision d'admission.
+* **`GET /preinscriptions/me`** (`200 OK`) : Liste exclusivement les préinscriptions du candidat authentifié; le statut retourné est lu depuis le dossier de l'école.
+* **Erreurs :** `401 Unauthorized` si non authentifié; `403 Forbidden` si le rôle/consentement ne convient pas; `409 Conflict` si un dossier existe déjà ou si la transition de statut est interdite; `422 Unprocessable Entity` si le programme, le profil ou le relevé ne satisfait pas les conditions.
+
+#### 4.3 `POST /enrolment/qcm/submit` *(Contrat Sprint 2/3)*
 * **`POST /enrolment/qcm/submit` :** Évaluation déterministe de 5 à 10 questions issues de la banque approuvée, génération du brief 1 page (`<school>.briefs`), passage à `QCM_DONE` et événement `core.outbox` `"qcm_completed"`.
 
 ---

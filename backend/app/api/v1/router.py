@@ -10,6 +10,7 @@ from app.api.v1.endpoints import (
     health,
     knowledge,
     orientation,
+    preinscriptions,
     rag,
     voice_notes,
 )
@@ -82,10 +83,16 @@ api_router.include_router(
     tags=["Orientation & Eligibility (SA-79)"],
 )
 
+# Include authenticated candidate pre-inscription endpoints (1.6_Registrar — SA-82)
+api_router.include_router(
+    preinscriptions.router,
+    prefix="/preinscriptions",
+    tags=["Pre-inscriptions (1.6_Registrar)"],
+)
+
 # Include interview slot & appointment scheduling endpoints under /api/v1/appointments (SA-83)
 api_router.include_router(
     appointments.router,
     prefix="/appointments",
     tags=["Appointments & Scheduling (2.1_Scheduler)"],
 )
-

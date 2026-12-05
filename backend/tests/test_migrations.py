@@ -38,6 +38,7 @@ EXPECTED_CORE_TABLES = {
     "core.conversation_threads",
     "core.shortlist",
     "core.equivalence_requests",
+    "core.preinscription",
     "core.outbox",
     "core.audit_log",
     "core.documents",
@@ -56,9 +57,7 @@ EXPECTED_KNOWLEDGE_TABLES = {"knowledge.chunks"}
 
 def _all_expected_tables() -> set[str]:
     school_tables = {
-        f"{school}.{table}"
-        for school in SCHOOL_CODES
-        for table in EXPECTED_SCHOOL_TABLE_NAMES
+        f"{school}.{table}" for school in SCHOOL_CODES for table in EXPECTED_SCHOOL_TABLE_NAMES
     }
     return EXPECTED_CORE_TABLES | EXPECTED_KNOWLEDGE_TABLES | school_tables
 
@@ -69,11 +68,11 @@ def _alembic_config() -> Config:
     return cfg
 
 
-def test_metadata_contains_all_40_tables_across_5_schemas():
-    """Verify all 40 tables from SA-12/SA-13/SA-14/v3 exist in Base.metadata."""
+def test_metadata_contains_all_41_tables_across_5_schemas():
+    """Verify all 41 tables from SA-12/SA-13/SA-14/v3 exist in Base.metadata."""
     expected = _all_expected_tables()
     actual = set(Base.metadata.tables.keys())
-    assert len(expected) == 40
+    assert len(expected) == 41
     assert actual == expected
 
 
@@ -148,22 +147,25 @@ def test_critical_cross_schema_foreign_keys_defined():
 
     for table_key, required_pairs in expected_fks.items():
         table = Base.metadata.tables[table_key]
-        actual_pairs = {
-            (fk.parent.name, fk.target_fullname)
-            for fk in table.foreign_keys
-        }
+        actual_pairs = {(fk.parent.name, fk.target_fullname) for fk in table.foreign_keys}
         assert required_pairs.issubset(actual_pairs), (
             f"Missing FKs on {table_key}: {required_pairs - actual_pairs}"
         )
 
 
 def test_alembic_revision_chain_is_linear():
-    """Verify Alembic history has a single linear chain ending at 20261127_0003."""
+    """Verify Alembic history has a single linear chain ending at 20261205_0005."""
     script = ScriptDirectory.from_config(_alembic_config())
     heads = script.get_heads()
     revisions = [rev.revision for rev in script.walk_revisions()]
-    assert heads == ["20261127_0003"]
-    assert revisions == ["20261127_0003", "20261116_0002", "20261116_0001"]
+    assert heads == ["20261205_0005"]
+    assert revisions == [
+        "20261205_0005",
+        "20261205_0004",
+        "20261127_0003",
+        "20261116_0002",
+        "20261116_0001",
+    ]
 
 
 def test_knowledge_chunks_embedding_dimension_is_1024():
@@ -190,13 +192,19 @@ def test_alembic_offline_upgrade_and_downgrade_sql():
     assert "USING gin (content_tsv)" in upgrade_sql
     assert "uq_account_roles_scope" in upgrade_sql
     assert "ALTER TABLE core.candidate ENABLE ROW LEVEL SECURITY;" in upgrade_sql
+    assert "ALTER TABLE core.preinscription ENABLE ROW LEVEL SECURITY;" in upgrade_sql
+    assert "CREATE POLICY student_own_preinscription" in upgrade_sql
+    assert (
+        "DROP CONSTRAINT IF EXISTS ck_audit_log_audit_actor_type_valid" in upgrade_sql
+    )
+    assert "ADD CONSTRAINT audit_actor_type_valid CHECK" in upgrade_sql
     for school in SCHOOL_CODES:
         assert f"ALTER TABLE {school}.decisions ENABLE ROW LEVEL SECURITY;" in upgrade_sql
         assert f"CREATE POLICY responsable_{school}_write_decisions" in upgrade_sql
 
     down_buf = io.StringIO()
     with contextlib.redirect_stdout(down_buf):
-        command.downgrade(_alembic_config(), "20261127_0003:base", sql=True)
+        command.downgrade(_alembic_config(), "20261205_0005:base", sql=True)
     downgrade_sql = down_buf.getvalue()
 
     assert "ALTER TABLE knowledge.chunks ALTER COLUMN embedding TYPE vector(1536)" in downgrade_sql

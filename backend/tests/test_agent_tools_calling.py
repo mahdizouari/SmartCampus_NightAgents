@@ -26,7 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -45,6 +45,7 @@ from app.schemas.catalog import (
     PublicProgramSummary,
 )
 from app.schemas.chat import ChatMessageRequest, VisionSubAgent
+from app.schemas.preinscription import PreinscriptionResponse
 from app.services import agent_tools_service
 from app.services.agent_tools_service import (
     AgentToolDispatcher,
@@ -799,9 +800,11 @@ async def test_registrar_tools_prefill_submit_qcm_and_readonly_slots():
     dispatcher = AgentToolDispatcher()
     fake_db = _FakeAsyncSession()
     cand_id = str(uuid4())
+    account_id = str(uuid4())
     ctx = ToolExecutionContext(
         session_id=cand_id,
         candidate_id=cand_id,
+        account_id=account_id,
         is_authenticated=True,
         actor_role="student",
         campus_scope="IIT",
@@ -856,25 +859,47 @@ async def test_registrar_tools_prefill_submit_qcm_and_readonly_slots():
     assert blocked_sub.data["outbox_event_type"] is None
 
     # 3. submit_preinscription_tool WITH consent & confirmation -> PREINSCRIBED + outbox handoff
-    ok_sub = await dispatcher.dispatch(
-        "1.6_Registrar",
-        "submit_preinscription_tool",
-        {
-            "candidate_id": cand_id,
-            "school_code": "iit",
-            "program_code": "IIT-ING-DSIA",
-            "consent_granted": True,
-            "confirmed": True,
-        },
-        ctx,
+    saved_preinscription = PreinscriptionResponse(
+        id=uuid4(),
+        candidate_id=UUID(cand_id),
+        program_id=dsia.id,
+        school_code="iit",
+        dossier_id=uuid4(),
+        status="PREINSCRIBED",
+        submitted_at=datetime.now(UTC),
     )
+    with (
+        patch.object(
+            agent_tools_service.catalog_service,
+            "get_program_by_id_or_code",
+            new=AsyncMock(return_value=dsia),
+        ),
+        patch(
+            "app.services.preinscription_service.submit_preinscription",
+            new=AsyncMock(return_value=saved_preinscription),
+        ) as submit_preinscription,
+    ):
+        ok_sub = await dispatcher.dispatch(
+            "1.6_Registrar",
+            "submit_preinscription_tool",
+            {
+                "candidate_id": cand_id,
+                "school_code": "iit",
+                "program_code": "IIT-ING-DSIA",
+                "consent_granted": True,
+                "confirmed": True,
+            },
+            ctx,
+        )
     assert ok_sub.ok is True
     assert ok_sub.data["submitted"] is True
     assert ok_sub.data["candidate_status"] == "PREINSCRIBED"
+    assert ok_sub.data["preinscription_id"] == str(saved_preinscription.id)
     assert ok_sub.data["outbox_event_type"] == "pre-inscription submitted"
     assert ok_sub.action_prompt == "BOOK_SLOT"
-    fake_db.add.assert_called_once()
-    fake_db.flush.assert_awaited_once()
+    submit_preinscription.assert_awaited_once()
+    fake_db.add.assert_not_called()
+    fake_db.flush.assert_not_awaited()
 
     # 4. submit_preinscription_tool from ANONYMOUS status -> blocked by HITL/transition rules
     anon_ctx = ToolExecutionContext(
