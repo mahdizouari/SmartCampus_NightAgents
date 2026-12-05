@@ -34,7 +34,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.documents_rag import CorpusDocument, KnowledgeChunk
-from app.services.arabizi_normalizer import normalize_arabizi_to_french
+from app.services.arabizi_normalizer import (
+    DialectQueryExpansion,
+    expand_dialect_query_for_rag,
+)
 from app.services.embedding_service import (
     VectorSearchHit,
     _normalize_school_filter,
@@ -135,6 +138,7 @@ MULTILINGUAL_SEARCH_SYNONYMS: dict[str, tuple[str, ...]] = {
     "ماستر": ("master",),
     "ماجستير": ("master",),
     "باسرال": ("passerelle",),
+    "باسريل": ("passerelle",),
     "جسور": ("passerelle",),
     "باك": ("bac", "baccalauréat"),
     "بكالوريا": ("bac", "baccalauréat"),
@@ -177,6 +181,14 @@ MULTILINGUAL_SEARCH_SYNONYMS: dict[str, tuple[str, ...]] = {
     "abandonner": ("abandon", "abondon", "remboursement", "inscription"),
     "شعبة": ("filière", "spécialité", "programme"),
     "شعب": ("filière", "spécialité", "programme"),
+    "فيليار": ("filière", "spécialité", "formation"),
+    "فيليارات": ("filière", "spécialité", "formation"),
+    "تكوين": ("formation", "programme", "filière"),
+    "تكوينات": ("formation", "programme", "filière"),
+    "نقرا": ("formation", "filière", "études"),
+    "قراية": ("formation", "filière", "études"),
+    "تنصحني": ("orientation", "filière", "formation"),
+    "نصحني": ("orientation", "filière", "formation"),
     "filiere": ("filière", "spécialité"),
     "filieres": ("filière", "spécialité"),
     "اختصاص": ("spécialité", "filière"),
@@ -188,7 +200,10 @@ MULTILINGUAL_SEARCH_SYNONYMS: dict[str, tuple[str, ...]] = {
     "debouches": ("débouchés", "métiers"),
     "metiers": ("métiers", "débouchés"),
     "كشف": ("relevé", "notes"),
+    "رولفي": ("relevé", "notes"),
     "releve": ("relevé", "notes"),
+    "دبلوم": ("diplôme",),
+    "شهادة": ("diplôme",),
     "نوتات": ("notes", "moyenne"),
     "معدل": ("moyenne",),
     "صفاقس": ("sfax",),
@@ -491,6 +506,7 @@ class PreparedRagQuery:
     expanded_terms: list[str] = field(default_factory=list)
     detected_nau_terms: list[str] = field(default_factory=list)
     concept_groups: list[frozenset[str]] = field(default_factory=list)
+    dialect_expansion: DialectQueryExpansion | None = None
 
 
 @dataclass
@@ -553,13 +569,14 @@ def _lookup_multilingual_synonyms(raw_tok: str, folded_tok: str) -> tuple[str, .
 
 
 def preprocess_rag_query(query: str) -> PreparedRagQuery:
-    """Normalize multilingual queries (FR/Derja/Arabizi) for dense + PostgreSQL FTS search."""
+    """Normalize & bilingually expand multilingual queries (FR/Derja/Arabizi) for RAG (SA-96)."""
     cleaned = query.strip()
     if not cleaned:
         raise ValueError("Search query must be non-empty.")
 
-    arabizi = normalize_arabizi_to_french(cleaned)
-    normalized = arabizi.normalized_french if arabizi.is_arabizi else cleaned
+    # SA-96: Pre-retrieval bilingual Arabizi/Derja query expansion
+    dialect_expansion = expand_dialect_query_for_rag(cleaned)
+    normalized = dialect_expansion.normalized_french
 
     raw_tokens = _extract_raw_tokens(normalized)
     meaningful_raw: list[str] = []
@@ -631,9 +648,35 @@ def preprocess_rag_query(query: str) -> PreparedRagQuery:
 
         concept_groups.append(frozenset(group_members))
 
-    dense_query = normalized
-    if expanded_terms:
-        dense_query = f"{normalized} {' '.join(expanded_terms)}"
+    # SA-96: Inject canonical French academic keywords from bilingual dialect expansion
+    # into FTS tokens & expanded_terms (without diluting pure French/English queries).
+    if dialect_expansion.is_dialect_expanded and dialect_expansion.canonical_french_terms:
+        for phrase in dialect_expansion.canonical_french_terms:
+            for sub_tok in _extract_raw_tokens(phrase):
+                sub_folded = _fold_accents(sub_tok)
+                if len(sub_folded) < 2 or sub_folded in _CONVERSATIONAL_STOPWORDS:
+                    continue
+                _add_fts_token(sub_tok)
+                if sub_folded != sub_tok:
+                    _add_fts_token(sub_folded)
+                if sub_folded not in expanded_seen:
+                    expanded_seen.add(sub_folded)
+                    expanded_terms.append(sub_tok)
+                if sub_folded in NAU_OFFICIAL_TERMS and sub_folded not in nau_seen:
+                    nau_seen.add(sub_folded)
+                    detected_nau_terms.append(sub_folded)
+
+    if dialect_expansion.is_dialect_expanded and dialect_expansion.expanded_bilingual_query:
+        dense_query = dialect_expansion.expanded_bilingual_query
+        if expanded_terms:
+            dense_lower = dense_query.lower()
+            extra = [t for t in expanded_terms if t.lower() not in dense_lower]
+            if extra:
+                dense_query = f"{dense_query} {' '.join(extra)}"
+    else:
+        dense_query = normalized
+        if expanded_terms:
+            dense_query = f"{normalized} {' '.join(expanded_terms)}"
 
     fts_query_expr = " | ".join(fts_tokens) if fts_tokens else None
 
@@ -646,6 +689,7 @@ def preprocess_rag_query(query: str) -> PreparedRagQuery:
         expanded_terms=expanded_terms,
         detected_nau_terms=detected_nau_terms,
         concept_groups=concept_groups,
+        dialect_expansion=dialect_expansion,
     )
 
 

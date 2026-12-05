@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Literal
 
 # Phonetic character mapping for Arabizi words
 PHONETIC_ARABIZI_MAP: dict[str, str] = {
@@ -36,7 +37,7 @@ _ACADEMIC_NUMBER_PROTECT_RE = re.compile(
     r"\d{4}-\d{4}|"
     r"\d{4}/\d{4}|"
     r"\d+(?:\s*(?:dt|tnd|eur|dinars?|dt/an|ans?|mois))|"
-    r"iit|isb|isa|glid|sdia|arsi"
+    r"iit|isb|isa|nau|lmd|glid|sdia|arsi|gec|gem|gte"
     r")\b",
     re.IGNORECASE,
 )
@@ -53,6 +54,7 @@ ARABIZI_TO_FRENCH_LEXICON: dict[str, str] = {
     # Salutations & formules de politesse
     "3aslema": "bonjour",
     "aslema": "bonjour",
+    "aaslema": "bonjour",
     "3slm": "bonjour",
     "slm": "bonjour",
     "mar7ba": "bienvenue",
@@ -154,6 +156,43 @@ ARABIZI_TO_FRENCH_LEXICON: dict[str, str] = {
     "snin": "années",
     "3am": "année",
     "3amin": "deux ans",
+    "ne9ra": "étudier",
+    "na9ra": "étudier",
+    "na9raw": "étudier",
+    "9raya": "études",
+    "fech": "quelle filière",
+    "fesh": "quelle filière",
+    "tensahni": "me conseillez-vous",
+    "tensa7ni": "me conseillez-vous",
+    "m3alim": "frais de scolarité",
+    "ma3alim": "frais de scolarité",
+    "chrout": "conditions d'admission",
+    "chorout": "conditions d'admission",
+    "chourout": "conditions d'admission",
+    "mo3adel": "moyenne",
+    "mou3adel": "moyenne",
+    "tasjil": "inscription",
+    "tarsim": "inscription",
+    "9boul": "admission",
+    "9oboul": "admission",
+    "man7a": "bourse",
+    "manha": "bourse",
+    "ta5assos": "spécialité",
+    "takhassos": "spécialité",
+    "takwin": "formation",
+    "cho3ba": "filière",
+    "rolvi": "relevé de notes",
+    "roulvi": "relevé de notes",
+    "basrel": "passerelle",
+    "passrel": "passerelle",
+    "briba": "cycle préparatoire",
+    "lisons": "licence",
+    "ijaza": "licence",
+    "handasa": "ingénieur",
+    "handassa": "ingénieur",
+    "i3lamiya": "informatique",
+    "afa9": "débouchés",
+    "afe9": "débouchés",
 }
 
 
@@ -309,4 +348,305 @@ def normalize_arabizi_to_french(text: str) -> ArabiziNormalizationResult:
         normalized_french=normalized_french,
         transliterated_arabic=transliterated,
         detected_tokens=detected_tokens,
+    )
+
+
+# ---------------------------------------------------------------------------
+# SA-96 / Bonus-S2-5: Bilingual Arabizi / Tunisian Derja RAG Query Expansion
+# ---------------------------------------------------------------------------
+
+DialectRegister = Literal["ARABIZI", "DERJA", "ARABIC", "FRENCH_OR_OTHER"]
+
+# Strictly linguistic academic/admission dictionary mapping Tunisian Derja (Arabic script)
+# and Arabizi tokens to canonical French RAG search phrases & keywords.
+# Contains ZERO institutional facts, fees, thresholds, or deadlines.
+DERJA_ARABIZI_RAG_ACADEMIC_MAP: dict[str, tuple[str, ...]] = {
+    # Passerelle / transfer
+    "باسرال": ("passerelle", "admission"),
+    "باسريل": ("passerelle", "admission"),
+    "جسور": ("passerelle", "admission"),
+    "basrel": ("passerelle", "admission"),
+    "passrel": ("passerelle", "admission"),
+    # Cycle préparatoire
+    "بريبا": ("cycle préparatoire", "préparatoire", "prépa"),
+    "تحضيرية": ("cycle préparatoire", "préparatoire", "prépa"),
+    "تحضيري": ("cycle préparatoire", "préparatoire", "prépa"),
+    "briba": ("cycle préparatoire", "préparatoire", "prépa"),
+    # Licence
+    "إجازة": ("licence",),
+    "اجازة": ("licence",),
+    "ليسونس": ("licence",),
+    "lisons": ("licence",),
+    "ijaza": ("licence",),
+    # Master
+    "ماستر": ("master",),
+    "ماجستير": ("master",),
+    # Relevé de notes / transcripts
+    "رولفي": ("relevé de notes", "relevé", "notes"),
+    "كشف": ("relevé de notes", "relevé", "notes"),
+    "rolvi": ("relevé de notes", "relevé", "notes"),
+    "roulvi": ("relevé de notes", "relevé", "notes"),
+    # Frais de scolarité
+    "معاليم": ("frais de scolarité", "frais", "scolarité", "tarifs"),
+    "مصاريف": ("frais de scolarité", "frais", "scolarité", "tarifs"),
+    "سوم": ("frais de scolarité", "frais", "scolarité", "tarifs"),
+    "m3alim": ("frais de scolarité", "frais", "scolarité", "tarifs"),
+    "ma3alim": ("frais de scolarité", "frais", "scolarité", "tarifs"),
+    # Conditions d'admission & inscription
+    "شروط": ("conditions d'admission", "conditions", "admission", "accès"),
+    "chrout": ("conditions d'admission", "conditions", "admission", "accès"),
+    "chorout": ("conditions d'admission", "conditions", "admission", "accès"),
+    "chourout": ("conditions d'admission", "conditions", "admission", "accès"),
+    "قبول": ("admission", "éligibilité"),
+    "9boul": ("admission", "éligibilité"),
+    "9oboul": ("admission", "éligibilité"),
+    "تسجيل": ("inscription", "préinscription", "admission"),
+    "ترسيم": ("inscription", "préinscription", "admission"),
+    "tasjil": ("inscription", "préinscription", "admission"),
+    "tarsim": ("inscription", "préinscription", "admission"),
+    # Bourses & moyenne
+    "منحة": ("bourse", "bourses"),
+    "منح": ("bourse", "bourses"),
+    "بورس": ("bourse", "bourses"),
+    "man7a": ("bourse", "bourses"),
+    "manha": ("bourse", "bourses"),
+    "معدل": ("moyenne", "notes"),
+    "نوتات": ("notes", "moyenne"),
+    "mo3adel": ("moyenne", "notes"),
+    "mou3adel": ("moyenne", "notes"),
+    # Orientation, études & filières
+    "نقرا": ("formation", "filière", "études", "programme"),
+    "قراية": ("formation", "filière", "études", "programme"),
+    "ne9ra": ("formation", "filière", "études", "programme"),
+    "na9ra": ("formation", "filière", "études", "programme"),
+    "na9raw": ("formation", "filière", "études", "programme"),
+    "9raya": ("formation", "filière", "études", "programme"),
+    "تنصحني": ("orientation", "filière", "formation"),
+    "نصحني": ("orientation", "filière", "formation"),
+    "tensahni": ("orientation", "filière", "formation"),
+    "tensa7ni": ("orientation", "filière", "formation"),
+    "fech": ("filière", "formation", "orientation"),
+    "fesh": ("filière", "formation", "orientation"),
+    "شعبة": ("filière", "spécialité", "programme"),
+    "شعب": ("filière", "spécialité", "programme"),
+    "اختصاص": ("spécialité", "filière", "formation"),
+    "اختصاصات": ("spécialité", "filière", "formation"),
+    "تكوين": ("formation", "programme", "filière"),
+    "تكوينات": ("formation", "programme", "filière"),
+    "فيليار": ("filière", "spécialité", "formation"),
+    "فيليارات": ("filière", "spécialité", "formation"),
+    "ta5assos": ("spécialité", "filière", "formation"),
+    "takhassos": ("spécialité", "filière", "formation"),
+    "takwin": ("formation", "programme", "filière"),
+    "cho3ba": ("filière", "spécialité", "programme"),
+    # Ingénierie & spécialités
+    "هندسة": ("cycle ingénieur", "ingénieur", "génie"),
+    "مهندس": ("cycle ingénieur", "ingénieur", "génie"),
+    "انجينيور": ("cycle ingénieur", "ingénieur", "génie"),
+    "handasa": ("cycle ingénieur", "ingénieur", "génie"),
+    "handassa": ("cycle ingénieur", "ingénieur", "génie"),
+    "اعلامية": ("informatique", "génie logiciel"),
+    "انفورماتيك": ("informatique", "génie logiciel"),
+    "برمجة": ("génie logiciel", "développement", "informatique", "glid"),
+    "i3lamiya": ("informatique", "génie logiciel"),
+    "ذكاء": ("intelligence artificielle", "data science", "sdia"),
+    "اصطناعي": ("intelligence artificielle", "data science", "sdia"),
+    "داتا": ("data science", "sdia", "informatique"),
+    "شبكات": ("réseaux", "sécurité", "arsi"),
+    "سيبراني": ("cybersécurité", "sécurité", "arsi"),
+    "عمارة": ("architecture",),
+    "معمارية": ("architecture",),
+    "ارشيتكتور": ("architecture",),
+    "تسيير": ("gestion", "management", "business"),
+    "بيزنس": ("business", "management"),
+    "مالية": ("finance",),
+    "محاسبة": ("comptabilité",),
+    "تسويق": ("marketing",),
+    "باك": ("bac", "baccalauréat"),
+    "بكالوريا": ("bac", "baccalauréat"),
+    "افاق": ("débouchés", "métiers", "carrière"),
+    "آفاق": ("débouchés", "métiers", "carrière"),
+    "afa9": ("débouchés", "métiers", "carrière"),
+    "afe9": ("débouchés", "métiers", "carrière"),
+    "دبلوم": ("diplôme",),
+    "شهادة": ("diplôme",),
+}
+
+_DERJA_ARABIC_CUES: frozenset[str] = frozenset(
+    {
+        "شنوة",
+        "شنوما",
+        "كيفاش",
+        "قداش",
+        "وين",
+        "فما",
+        "نحب",
+        "تنجم",
+        "باش",
+        "متاع",
+        "باسرال",
+        "باسريل",
+        "بريبا",
+        "ليسونس",
+        "رولفي",
+        "معاليم",
+        "سوم",
+        "نوتات",
+        "نقرا",
+        "قراية",
+        "تنصحني",
+        "فيليار",
+        "فيليارات",
+        "بورس",
+        "عسلامة",
+    }
+)
+
+_ARABIC_CHAR_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D3]")
+_RAG_TOKEN_RE = re.compile(r"[A-Za-z0-9\u00C0-\u024F\u0621-\u064A\u0671-\u06D3+]+", re.UNICODE)
+_ARABIC_PREFIXES: tuple[str, ...] = ("وال", "بال", "فال", "لل", "ال", "ب", "و", "ل")
+
+
+def _normalize_alef(token: str) -> str:
+    return token.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+
+
+def _lookup_dialect_rag_terms(token: str) -> tuple[str, ...] | None:
+    """Resolve an Arabizi or Arabic/Derja token (handling Arabic prefixes) to French RAG terms."""
+    lowered = token.lower()
+    norm_ar = _normalize_alef(lowered)
+
+    for candidate in (lowered, norm_ar):
+        if candidate in DERJA_ARABIZI_RAG_ACADEMIC_MAP:
+            return DERJA_ARABIZI_RAG_ACADEMIC_MAP[candidate]
+
+    if _ARABIC_CHAR_RE.search(norm_ar):
+        for prefix in _ARABIC_PREFIXES:
+            if norm_ar.startswith(prefix) and len(norm_ar) - len(prefix) >= 3:
+                stem = norm_ar[len(prefix) :]
+                if stem in DERJA_ARABIZI_RAG_ACADEMIC_MAP:
+                    return DERJA_ARABIZI_RAG_ACADEMIC_MAP[stem]
+    return None
+
+
+@dataclass(frozen=True)
+class DialectQueryExpansion:
+    """Bilingual pre-retrieval query expansion result for SA-96 (Bonus-S2-5)."""
+
+    original_query: str
+    detected_register: DialectRegister
+    is_dialect_expanded: bool
+    normalized_french: str
+    canonical_french_terms: list[str] = field(default_factory=list)
+    preserved_acronyms: list[str] = field(default_factory=list)
+    expanded_bilingual_query: str = ""
+
+
+def expand_dialect_query_for_rag(query: str) -> DialectQueryExpansion:
+    """Expand Tunisian Arabizi & Derja queries into bilingual French+dialect RAG queries (SA-96).
+
+    - Preserves original student dialect register verbatim in ``original_query`` for VISION's
+      final response generation.
+    - Maps Tunisian Derja and Arabizi academic terms (e.g. ``باسرال`` -> ``passerelle``,
+      ``بريبا`` -> ``cycle préparatoire``, ``إجازة / ليسونس`` -> ``licence``,
+      ``رولفي`` -> ``relevé de notes``, ``معاليم`` -> ``frais de scolarité``) into canonical
+      French keywords for higher Recall@5 over French brochures in ``knowledge.chunks``.
+    - Strictly preserves academic acronyms and figures (``IIT``, ``ISB``, ``ISA``, ``GLID``,
+      ``SDIA``, ``ARSI``, ``L3``, ``Bac+3``).
+    - Leaves pure French/English queries untouched to avoid query drift on non-dialect queries.
+    """
+    cleaned = (query or "").strip()
+    if not cleaned:
+        return DialectQueryExpansion(
+            original_query="",
+            detected_register="FRENCH_OR_OTHER",
+            is_dialect_expanded=False,
+            normalized_french="",
+            canonical_french_terms=[],
+            preserved_acronyms=[],
+            expanded_bilingual_query="",
+        )
+
+    # 1. Extract preserved academic acronyms & entities verbatim
+    preserved_acronyms: list[str] = []
+    seen_acronyms: set[str] = set()
+    for m in _ACADEMIC_NUMBER_PROTECT_RE.finditer(cleaned):
+        ent = m.group(0).strip()
+        ent_key = ent.lower()
+        if ent_key not in seen_acronyms:
+            seen_acronyms.add(ent_key)
+            preserved_acronyms.append(ent)
+
+    # 2. Run Arabizi normalizer
+    arabizi_res = normalize_arabizi_to_french(cleaned)
+    has_arabic_script = bool(_ARABIC_CHAR_RE.search(cleaned))
+
+    raw_tokens = _RAG_TOKEN_RE.findall(cleaned)
+    has_derja_arabic = False
+    canonical_terms: list[str] = []
+    seen_canonical: set[str] = set()
+
+    for tok in raw_tokens:
+        norm_tok = _normalize_alef(tok.lower())
+        if norm_tok in _DERJA_ARABIC_CUES:
+            has_derja_arabic = True
+        elif has_arabic_script:
+            for prefix in _ARABIC_PREFIXES:
+                if norm_tok.startswith(prefix) and norm_tok[len(prefix) :] in _DERJA_ARABIC_CUES:
+                    has_derja_arabic = True
+                    break
+
+        mapped = _lookup_dialect_rag_terms(tok)
+        if mapped:
+            for fr_term in mapped:
+                key = fr_term.lower()
+                if key not in seen_canonical:
+                    seen_canonical.add(key)
+                    canonical_terms.append(fr_term)
+
+    # 3. Determine dialect register (original student register preserved for VISION)
+    if arabizi_res.is_arabizi:
+        detected_register: DialectRegister = "ARABIZI"
+    elif has_derja_arabic:
+        detected_register = "DERJA"
+    elif has_arabic_script:
+        detected_register = "ARABIC"
+    else:
+        detected_register = "FRENCH_OR_OTHER"
+
+    # 4. Build normalized French & bilingual expanded query
+    normalized_french = arabizi_res.normalized_french if arabizi_res.is_arabizi else cleaned
+    is_dialect = detected_register in ("ARABIZI", "DERJA", "ARABIC")
+    is_dialect_expanded = bool(is_dialect and (arabizi_res.is_arabizi or canonical_terms))
+
+    if not is_dialect_expanded:
+        expanded_bilingual = cleaned
+    else:
+        parts: list[str] = []
+        # Normalized structured French translation first for French-corpus alignment
+        if normalized_french:
+            parts.append(normalized_french)
+        # Canonical French academic keywords not already present in normalized_french
+        norm_lower = normalized_french.lower()
+        extra_canonical = [t for t in canonical_terms if t.lower() not in norm_lower]
+        if extra_canonical:
+            parts.append(" ".join(extra_canonical))
+        # Ensure preserved academic acronyms remain explicitly anchored
+        combined_so_far = " ".join(parts).lower()
+        missing_acronyms = [a for a in preserved_acronyms if a.lower() not in combined_so_far]
+        if missing_acronyms:
+            parts.append(" ".join(missing_acronyms))
+        # Append original raw dialect query for bilingual dense matching (bge-m3)
+        if cleaned.lower() != normalized_french.lower():
+            parts.append(cleaned)
+        expanded_bilingual = re.sub(r"\s+", " ", " ".join(parts)).strip()
+
+    return DialectQueryExpansion(
+        original_query=cleaned,
+        detected_register=detected_register,
+        is_dialect_expanded=is_dialect_expanded,
+        normalized_french=normalized_french,
+        canonical_french_terms=canonical_terms,
+        preserved_acronyms=preserved_acronyms,
+        expanded_bilingual_query=expanded_bilingual,
     )
