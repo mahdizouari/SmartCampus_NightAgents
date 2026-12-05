@@ -80,7 +80,7 @@ def test_reexport_consistency():
             ["relevé de notes", "conditions d'admission", "passerelle"],
         ),
         (
-            "9adech m3alim el briba w lisons fi IIT?",
+            "9adech m3alim el briba w lisans fi IIT?",
             "ARABIZI",
             ["frais de scolarité", "cycle préparatoire", "licence"],
         ),
@@ -124,14 +124,20 @@ def test_academic_acronyms_strictly_preserved():
 def test_pure_french_and_english_queries_not_polluted():
     """Pure French or English queries must remain untouched (is_dialect_expanded=False)."""
     fr_query = "Quelles sont les conditions d'admission en cycle ingénieur à l'IIT ?"
+    fr_verb_query = "Nous lisons la brochure officielle de l'IIT Sfax."
     en_query = "What engineering programs are available at IIT Sfax?"
 
     res_fr = expand_dialect_query_for_rag(fr_query)
+    res_fr_verb = expand_dialect_query_for_rag(fr_verb_query)
     res_en = expand_dialect_query_for_rag(en_query)
 
     assert res_fr.detected_register == "FRENCH_OR_OTHER"
     assert res_fr.is_dialect_expanded is False
     assert res_fr.expanded_bilingual_query == fr_query
+
+    assert res_fr_verb.detected_register == "FRENCH_OR_OTHER"
+    assert res_fr_verb.is_dialect_expanded is False
+    assert res_fr_verb.expanded_bilingual_query == fr_verb_query
 
     assert res_en.detected_register == "FRENCH_OR_OTHER"
     assert res_en.is_dialect_expanded is False

@@ -408,8 +408,11 @@ _CONVERSATIONAL_STOPWORDS: frozenset[str] = frozenset(
     }
 )
 
-_RAW_TOKEN_RE = re.compile(r"[A-Za-z0-9\u00C0-\u024F\u0600-\u06FF]+", re.UNICODE)
-_SAFE_TSQUERY_TOKEN_RE = re.compile(r"^[A-Za-z0-9\u00C0-\u024F\u0600-\u06FF]+$", re.UNICODE)
+_RAW_TOKEN_RE = re.compile(r"[A-Za-z0-9\u00C0-\u024F\u0621-\u064A\u0671-\u06D3]+", re.UNICODE)
+_SAFE_TSQUERY_TOKEN_RE = re.compile(
+    r"^[A-Za-z0-9\u00C0-\u024F\u0621-\u064A\u0671-\u06D3]+$",
+    re.UNICODE,
+)
 _MAX_FTS_TOKENS = 24
 
 
