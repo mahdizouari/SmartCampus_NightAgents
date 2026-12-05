@@ -90,7 +90,8 @@ _BOILERPLATE_ANCHOR_TERMS: frozenset[str] = frozenset(
 # NO_MATCH refusal even when intent routed outside 1.2_Librarian.
 _SPECIFIC_FACTUAL_ACADEMIC_RE = re.compile(
     r"("
-    r"frais|tarif|prix|co[ûu]t|scolarit[ée]|9adech|gaddech|قداش|معاليم|مصاريف|"
+    r"frais|tarif|prix|co[ûu]t|scolarit[ée]|9adech|9adeh|gaddech|kadeh|kadech|qadeh|qadech|"
+    r"قداش|معاليم|مصاريف|"
     r"seuil|moyenne\s+minimale|note\s+minimale|عتبة|معدل\s+أدنى|"
     r"date\s+limite|dates\s+limites|calendrier|d[ée]lai|cl[ôo]ture|آخر\s+أجل|آجال|"
     r"bourse|bourses|منحة|بورس|"
