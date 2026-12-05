@@ -6,15 +6,19 @@ in Tunisian Derja, Modern Standard Arabic (Fusha), and French with domain termin
 """
 
 import logging
+from typing import Any
 from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException, UploadFile, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.schemas.chat import ChatMessageRequest, CragStatus
 from app.schemas.voice_note import (
     CampusScope,
     VoiceNoteMode,
+    VoiceNoteProcessResponse,
     VoiceNoteTranscribeResponse,
 )
 
@@ -263,4 +267,189 @@ async def transcribe_audio(
         campus_scope=campus_scope,
         requires_review=True,
         audio_filename=file.filename,
+    )
+
+
+async def process_voice_transcript_to_rag(
+    *,
+    transcript_id: str,
+    final_transcript: str,
+    mode: VoiceNoteMode = "auto",
+    campus_scope: CampusScope = "all",
+    session_id: str | None = None,
+    candidate_id: str | None = None,
+    account_id: str | None = None,
+    is_authenticated: bool = False,
+    actor_role: str = "guest",
+    school_scope: str | None = None,
+    db: AsyncSession | None = None,
+    top_k: int = 5,
+) -> VoiceNoteProcessResponse:
+    """Connect a verified voice transcript end-to-end with SA-96 + SA-61 RAG + VISION (Bonus-S2-4).
+
+    1. Runs SA-96 Arabizi/Derja bilingual query expansion (preserving the student's original
+       dialect register for VISION's response).
+    2. Queries SA-61 Hybrid RAG (`search_knowledge_base`) for top-k official NAU passages
+       when the turn is not a pure conversational greeting/closing/gratitude or blocked trap.
+    3. Passes retrieved `context_chunks` + `session_id` into `generate_chat_reply()` so
+       Redis conversational memory (`SA-37`) is preserved seamlessly across voice & text turns.
+    4. Returns the verified transcript, RAG-cited VISION reply, `citations`, `crag_status`,
+       `has_grounding`, `rolling_summary`, `history_turn_count`, and `normalized_query`.
+    """
+    from app.services import llm_service as chat_svc
+    from app.services import rag_qa_service, rag_retrieval_service
+    from app.services.arabizi_normalizer import expand_dialect_query_for_rag
+    from app.services.guardrail_service import check_input_guardrail
+    from app.services.vision_supervisor import _infer_explicit_school_scope
+
+    cleaned_transcript = final_transcript.strip()
+    effective_scope = _infer_explicit_school_scope(cleaned_transcript, campus_scope)
+
+    dialect_expansion = expand_dialect_query_for_rag(cleaned_transcript)
+    normalized_query: str | None = (
+        dialect_expansion.expanded_bilingual_query
+        if dialect_expansion.is_dialect_expanded
+        else None
+    )
+
+    retrieved_chunks: list[dict[str, Any]] | None = None
+    pre_rag_crag_status: CragStatus | None = None
+    pre_rag_has_grounding: bool | None = None
+
+    language_hint = mode if mode in {"fr", "derja"} else "auto"
+    lang_code, dialect = chat_svc.detect_dialect(cleaned_transcript, language_hint=language_hint)
+    is_social_turn = chat_svc.is_no_rag_conversational_turn(cleaned_transcript)
+    input_guard = check_input_guardrail(
+        cleaned_transcript,
+        lang_code=lang_code,
+        dialect=dialect,
+    )
+
+    if db is not None and not is_social_turn and not input_guard.is_blocked:
+        try:
+            rag_res = await rag_retrieval_service.search_knowledge_base(
+                db,
+                query=cleaned_transcript,
+                campus_scope=effective_scope,
+                top_k=top_k,
+            )
+            sufficient = (
+                bool(rag_res.hits)
+                and rag_res.crag_status != "NO_MATCH"
+                and rag_qa_service.has_sufficient_concept_grounding(cleaned_transcript, rag_res)
+            )
+            if sufficient:
+                retrieved_chunks = rag_res.to_chat_context_chunks()
+                pre_rag_crag_status = rag_res.crag_status
+                pre_rag_has_grounding = rag_res.has_grounding
+        except Exception as exc:
+            logger.warning("Voice-to-RAG pre-retrieval skipped/failed: %s", exc)
+
+    chat_payload = ChatMessageRequest(
+        message=cleaned_transcript,
+        language_hint=mode if mode in {"fr", "derja"} else "auto",
+        session_id=session_id,
+        isVoice=True,
+        campus_scope=effective_scope,
+        context_chunks=retrieved_chunks,
+    )
+
+    chat_reply = await chat_svc.generate_chat_reply(
+        chat_payload,
+        session_id=session_id,
+        candidate_id=candidate_id,
+        account_id=account_id,
+        is_authenticated=is_authenticated,
+        actor_role=actor_role,
+        school_scope=school_scope,
+        db=db,
+    )
+
+    final_crag_status = (
+        chat_reply.crag_status if chat_reply.crag_status is not None else pre_rag_crag_status
+    )
+    final_has_grounding = (
+        chat_reply.has_grounding
+        if chat_reply.has_grounding is not None
+        else pre_rag_has_grounding
+    )
+
+    reply_text = chat_reply.reply_text
+    if final_crag_status == "LOW_CONFIDENCE" and chat_reply.crag_status is None:
+        disclaimer = rag_qa_service.build_low_confidence_disclaimer(
+            chat_reply.detected_language,
+            chat_reply.detectedDialect,
+        )
+        if disclaimer not in reply_text:
+            reply_text = f"{reply_text.rstrip()}\n\n{disclaimer}"
+
+    return VoiceNoteProcessResponse(
+        transcript_id=transcript_id,
+        campus_scope=campus_scope,
+        mode=mode,
+        final_transcript=cleaned_transcript,
+        session_id=chat_reply.session_id,
+        sessionId=chat_reply.sessionId,
+        reply_text=reply_text,
+        reply=reply_text,
+        sub_agent=chat_reply.sub_agent,
+        subAgent=chat_reply.subAgent,
+        detected_language=chat_reply.detected_language,
+        detectedDialect=chat_reply.detectedDialect,
+        intent=chat_reply.intent,
+        citations=[c.model_dump() for c in chat_reply.citations],
+        suggested_actions=chat_reply.suggested_actions,
+        actionPrompt=chat_reply.actionPrompt,
+        provider=chat_reply.provider,
+        model_used=chat_reply.model_used,
+        latency_ms=chat_reply.latency_ms,
+        used_fallback=chat_reply.used_fallback,
+        comprehension_confidence=chat_reply.comprehension_confidence,
+        needs_reformulation=chat_reply.needs_reformulation,
+        reformulation_prompt=chat_reply.reformulation_prompt,
+        guardrail_triggered=chat_reply.guardrail_triggered,
+        guardrail_action=chat_reply.guardrail_action,
+        actor_stage=chat_reply.actor_stage,
+        candidate_status=chat_reply.candidate_status,
+        crag_status=final_crag_status,
+        has_grounding=final_has_grounding,
+        rolling_summary=chat_reply.rolling_summary,
+        history_turn_count=chat_reply.history_turn_count,
+        normalized_query=normalized_query,
+    )
+
+
+async def process_audio_to_rag(
+    *,
+    file: UploadFile,
+    mode: VoiceNoteMode = "auto",
+    campus_scope: CampusScope = "all",
+    session_id: str | None = None,
+    candidate_id: str | None = None,
+    account_id: str | None = None,
+    is_authenticated: bool = False,
+    actor_role: str = "guest",
+    school_scope: str | None = None,
+    db: AsyncSession | None = None,
+    top_k: int = 5,
+) -> VoiceNoteProcessResponse:
+    """Single-call Voice -> Whisper STT -> SA-96/SA-61 RAG -> Cited VISION reply (Bonus-S2-4)."""
+    transcription = await transcribe_audio(
+        file=file,
+        mode=mode,
+        campus_scope=campus_scope,
+    )
+    return await process_voice_transcript_to_rag(
+        transcript_id=transcription.transcript_id,
+        final_transcript=transcription.transcript,
+        mode=mode,
+        campus_scope=campus_scope,
+        session_id=session_id,
+        candidate_id=candidate_id,
+        account_id=account_id,
+        is_authenticated=is_authenticated,
+        actor_role=actor_role,
+        school_scope=school_scope,
+        db=db,
+        top_k=top_k,
     )
