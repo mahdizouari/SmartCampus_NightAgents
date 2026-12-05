@@ -241,6 +241,34 @@ export interface OrientationDossier {
   preferred_tracks: string[];
 }
 
+export type PreinscriptionStatus =
+  | 'PREINSCRIBED'
+  | 'QCM_DONE'
+  | 'SCHEDULED'
+  | 'INTERVIEWED'
+  | 'DECIDED'
+  | 'WITHDRAWN';
+
+export interface PreinscriptionCreateRequest {
+  program_id: string;
+  school_code: SchoolCodeLower;
+}
+
+export interface Preinscription {
+  id: string;
+  candidate_id: string;
+  program_id: string;
+  school_code: SchoolCodeLower;
+  dossier_id: string;
+  status: PreinscriptionStatus;
+  submitted_at: string;
+}
+
+export interface PreinscriptionListResponse {
+  total: number;
+  items: Preinscription[];
+}
+
 /**
  * Academic Program Catalog Entry (UI summary & live backend catalog)
  */

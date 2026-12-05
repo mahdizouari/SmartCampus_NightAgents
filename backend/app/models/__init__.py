@@ -23,6 +23,7 @@ from app.models.documents_rag import (
     DocumentSyncLog,
     KnowledgeChunk,
 )
+from app.models.preinscription import Preinscription
 from app.models.scheduling_rh import Appointment, AppointmentEvent, RhTicket, Slot
 from app.models.schools import (
     SCHOOL_MODELS,
@@ -97,6 +98,7 @@ __all__ = [
     "IsbQcmResult",
     "KnowledgeChunk",
     "OutboxEvent",
+    "Preinscription",
     "Program",
     "ProgramFee",
     "ProgramPrerequisite",

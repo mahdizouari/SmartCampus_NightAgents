@@ -36,7 +36,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.deps import VISITOR_ROLE_ALIASES, is_candidate_role
+from app.core.deps import VISITOR_ROLE_ALIASES, CurrentActor, is_candidate_role
 from app.models.catalog import Program, ProgramPrerequisite
 from app.models.users import (
     AuditLog,
@@ -51,7 +51,6 @@ from app.schemas.agent import (
     ActionGuardProtocol,
     AgentToolSpec,
     CampusScope,
-    OutboxHandoffSpec,
     SchoolCodeLower,
     ToolCallRecord,
     ToolExecutionContext,
@@ -61,6 +60,7 @@ from app.schemas.agent import (
 )
 from app.schemas.catalog import DegreeLevel, EntryTrack
 from app.schemas.chat import ActionPrompt, ChatCitation, CragStatus, VisionSubAgent
+from app.schemas.preinscription import PreinscriptionCreateRequest
 from app.services import catalog_service, rag_retrieval_service
 
 logger = logging.getLogger(__name__)
@@ -1153,6 +1153,7 @@ class SubmitPreinscriptionOutput(_StrictToolBase):
     candidate_status: str
     school_code: SchoolCodeLower
     program_code: str
+    preinscription_id: str | None = None
     outbox_event_type: str | None = None
     message: str
 
@@ -2390,6 +2391,8 @@ async def _handle_submit_preinscription(
     context: ToolExecutionContext,
 ) -> _ToolHandlerOutcome:
     _assert_candidate_self_or_staff(params.candidate_id, context)
+    if not context.is_authenticated or not is_candidate_role(context.actor_role):
+        raise PermissionError("Only an authenticated candidate can submit a pre-inscription.")
     # Enforce strict VISION transition rules & HITL lock (never ADMITTED/WAITLIST/REJECTED)
     assert_vision_status_transition_allowed(
         "PREINSCRIBED",
@@ -2416,40 +2419,62 @@ async def _handle_submit_preinscription(
         )
 
     cand_str = context.candidate_id or params.candidate_id
-    cand_uuid = uuid.UUID(str(cand_str)) if cand_str else uuid.uuid4()
-    handoff = OutboxHandoffSpec(
-        event_type="pre-inscription submitted",
-        aggregate_id=cand_uuid,
-        target_status="PREINSCRIBED",
-        school_code=params.school_code,
-        payload={
-            "program_code": params.program_code,
-            "consent_granted": True,
-            "submitted_via": "1.6_Registrar",
-        },
-    )
-    if context.db is not None and isinstance(context.db, AsyncSession):
-        from app.services.vision_supervisor import enqueue_jarvis_outbox_event
+    if not cand_str or not context.account_id:
+        raise HTTPException(
+            status_code=403,
+            detail="The authenticated candidate identity is incomplete.",
+        )
+    if not isinstance(context.db, AsyncSession):
+        raise HTTPException(
+            status_code=503,
+            detail="A database session is required to persist the pre-inscription.",
+        )
 
-        await enqueue_jarvis_outbox_event(context.db, handoff, commit=False)
+    program = await catalog_service.get_program_by_id_or_code(
+        context.db,
+        params.program_code,
+        only_active=True,
+    )
+    if program.school_code != params.school_code:
+        raise HTTPException(
+            status_code=422,
+            detail="The selected program does not belong to the requested school.",
+        )
+
+    from app.services import preinscription_service
+
+    preinscription = await preinscription_service.submit_preinscription(
+        context.db,
+        actor=CurrentActor(
+            account_id=context.account_id,
+            role=context.actor_role,
+            candidate_id=cand_str,
+        ),
+        payload=PreinscriptionCreateRequest(
+            program_id=program.id,
+            school_code=params.school_code,
+        ),
+    )
 
     out = SubmitPreinscriptionOutput(
         submitted=True,
         requires_hitl_confirmation=False,
-        candidate_status="PREINSCRIBED",
+        candidate_status=preinscription.status,
         school_code=params.school_code,
         program_code=params.program_code,
-        outbox_event_type=handoff.event_type,
+        preinscription_id=str(preinscription.id),
+        outbox_event_type="pre-inscription submitted",
         message=(
-            f"Préinscription préparée pour {params.program_code} ({params.school_code.upper()}) "
-            "avec événement core.outbox 'pre-inscription submitted'. La décision finale "
+            f"Préinscription enregistrée pour {params.program_code} "
+            f"({params.school_code.upper()}) avec événement core.outbox "
+            "'pre-inscription submitted'. La décision finale "
             "appartient exclusivement au NAU Responsable humain."
         ),
     )
     return _ToolHandlerOutcome(
         output=out,
         citations=[],
-        source_attribution="core.outbox (Transactional Handoff)",
+        source_attribution="core.preinscription, school dossier & core.outbox",
         action_prompt="BOOK_SLOT",
     )
 
