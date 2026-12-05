@@ -383,3 +383,43 @@ def test_candidate_list_reads_live_school_dossier_status(
     assert response.status_code == 200
     assert response.json()["total"] == 1
     assert response.json()["items"][0]["status"] == "QCM_DONE"
+
+
+@pytest.mark.parametrize("initial_status", ["PROFILING", "ELIGIBLE", "ORIENTED"])
+def test_oriented_authenticated_candidate_can_submit_preinscription(
+    preinscription_client: tuple[TestClient, FakePreinscriptionDb],
+    initial_status: str,
+):
+    client, db = preinscription_client
+    account_id, candidate_id = db.seed_candidate(status=initial_status)
+    program_id = db.seed_requirements(candidate_id=candidate_id, school_code="iit")
+
+    response = client.post(
+        "/api/v1/preinscriptions",
+        headers=_headers(account_id, candidate_id),
+        json={"program_id": str(program_id), "school_code": "iit"},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["status"] == "PREINSCRIBED"
+    assert db.candidates[candidate_id].status == "PREINSCRIBED"
+
+
+@pytest.mark.parametrize("blocked_status", ["ANONYMOUS", "INELIGIBLE", "WITHDRAWN", "ESCALATED"])
+def test_blocked_candidate_status_cannot_submit_preinscription(
+    preinscription_client: tuple[TestClient, FakePreinscriptionDb],
+    blocked_status: str,
+):
+    client, db = preinscription_client
+    account_id, candidate_id = db.seed_candidate(status=blocked_status)
+    program_id = db.seed_requirements(candidate_id=candidate_id, school_code="iit")
+
+    response = client.post(
+        "/api/v1/preinscriptions",
+        headers=_headers(account_id, candidate_id),
+        json={"program_id": str(program_id), "school_code": "iit"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_code"] == "CANDIDATE_STATUS_NOT_READY"
+    assert db.commits == 0

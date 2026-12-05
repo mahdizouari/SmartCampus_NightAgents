@@ -36,6 +36,28 @@ from app.services.vision_supervisor import (
 
 logger = logging.getLogger(__name__)
 
+# Authenticated candidates who progressed through SA-78 orientation (PROFILING -> ELIGIBLE ->
+# ORIENTED) remain authenticated and must be allowed to submit their pre-inscription without
+# regressing back to AUTHENTICATED. Unauthenticated (ANONYMOUS), INELIGIBLE, WITHDRAWN,
+# ESCALATED, and terminal human-decided statuses stay strictly blocked.
+AUTHENTICATED_PREINSCRIPTION_READY_STATUSES: frozenset[str] = frozenset(
+    {"PROFILING", "ELIGIBLE", "ORIENTED"}
+)
+
+
+def assert_authenticated_preinscription_status_allowed(current_status: str) -> None:
+    """Validate candidate lifecycle readiness for an authenticated pre-inscription."""
+    effective_status = (
+        "AUTHENTICATED"
+        if current_status in AUTHENTICATED_PREINSCRIPTION_READY_STATUSES
+        else current_status
+    )
+    assert_vision_status_transition_allowed(
+        "PREINSCRIBED",
+        current_status=effective_status,
+        require_current_status=True,
+    )
+
 
 def _candidate_identity(actor: CurrentActor) -> tuple[UUID, UUID]:
     if not is_candidate_role(actor.role):
@@ -89,11 +111,7 @@ async def submit_preinscription(
     candidate = await _load_owned_candidate(db, actor, for_update=True)
 
     try:
-        assert_vision_status_transition_allowed(
-            "PREINSCRIBED",
-            current_status=candidate.status,
-            require_current_status=True,
-        )
+        assert_authenticated_preinscription_status_allowed(candidate.status)
     except PermissionError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

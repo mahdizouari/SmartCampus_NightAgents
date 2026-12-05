@@ -56,7 +56,6 @@ from app.schemas.agent import (
     ToolExecutionContext,
     ToolExecutionResult,
     ToolPermissionLevel,
-    assert_vision_status_transition_allowed,
 )
 from app.schemas.catalog import DegreeLevel, EntryTrack
 from app.schemas.chat import ActionPrompt, ChatCitation, CragStatus, VisionSubAgent
@@ -2394,10 +2393,11 @@ async def _handle_submit_preinscription(
     if not context.is_authenticated or not is_candidate_role(context.actor_role):
         raise PermissionError("Only an authenticated candidate can submit a pre-inscription.")
     # Enforce strict VISION transition rules & HITL lock (never ADMITTED/WAITLIST/REJECTED)
-    assert_vision_status_transition_allowed(
-        "PREINSCRIBED",
-        current_status=context.candidate_status,
+    from app.services.preinscription_service import (
+        assert_authenticated_preinscription_status_allowed,
     )
+
+    assert_authenticated_preinscription_status_allowed(context.candidate_status)
 
     if not params.consent_granted or not params.confirmed:
         out = SubmitPreinscriptionOutput(
