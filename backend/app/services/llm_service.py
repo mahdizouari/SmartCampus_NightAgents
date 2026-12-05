@@ -104,7 +104,8 @@ _LATIN_WORD_RE = re.compile(r"[A-Za-z0-9']+")
 
 _ARABIZI_TOKEN_RE = re.compile(
     r"\b("
-    r"3aslema|aslema|3slm|slm|mar7ba|marhba|chnowa|chnoma|chnoua|chnouwa|chnouma|chnou|chneya|chnia|"
+    r"3aslema|aslema|aaslema|3asslema|asslema|3slm|slm|ahla|ahlan|salem|mar7ba|marhba|"
+    r"chnowa|chnoma|chnoua|chnouwa|chnouma|chnou|chneya|chnia|"
     r"kifech|kifeh|kfh|nheb|n7eb|nhab|nhebb|fama|famma|famach|mte3|mta3|mtaa|mte3i|mte3ek|mte3kom|"
     r"barcha|2addech|9adech|9adeh|9dh|gaddech|kadeh|kadech|qadeh|qadech|blhi|bellehi|brbi|najem|tnajem|ynajmou|"
     r"chkoun|walla|wala|fel|fl|fil|lel|mel|bech|bch|n3ml|na3mel|n3amer|na5ou|ne5ou|"
@@ -161,8 +162,11 @@ _DOMAIN_ANCHOR_RE = re.compile(
     re.IGNORECASE,
 )
 _GREETING_ONLY_RE = re.compile(
-    r"^\s*(bonjour|bonsoir|salut|coucou|hello|hi|hey|salam|slm|3aslema|aslema|mar7ba|"
-    r"مرحبا|عسلامة|السلام عليكم|اهلا|أهلا)(\s+(vision|smartcampus))?[\s!?.]*$",
+    r"^\s*(bonjour|bonsoir|salut|coucou|hello|hi|hey|salam|salem|slm|3slm|"
+    r"3aslema|aslema|aaslema|3asslema|asslema|ahla(\s+bik)?|ahlan|mar7ba|marhba|"
+    r"sba7\s+el\s+5ir|sbah\s+el\s+khir|msel\s+khir|"
+    r"مرحبا|عسلامة|السلام عليكم|اهلا|أهلا|أهلاً|صباح الخير|مساء الخير)"
+    r"(\s+(vision|smartcampus))?[\s!?.👋]*$",
     re.IGNORECASE,
 )
 _ACKNOWLEDGEMENT_OR_CLOSING_RE = re.compile(
@@ -332,7 +336,7 @@ def classify_intent_and_subagent(
 ) -> tuple[str, VisionSubAgent, ActionPrompt | None, list[str]]:
     """Classify student intent and target VISION sub-agent across FR, Fusha, Derja & Arabizi."""
     conv_turn_kind = classify_conversational_turn(text)
-    if conv_turn_kind in {"acknowledgement", "gratitude"}:
+    if conv_turn_kind in {"greeting", "acknowledgement", "gratitude"}:
         return ("GENERAL_ORIENTATION", "1.1_Listener", None, [])
 
     lower = text.lower()
@@ -984,10 +988,52 @@ def _build_messages(
     conv_turn_kind = classify_conversational_turn(payload.message)
     formatted_chunks = (
         format_rag_context_for_prompt(payload.context_chunks, max_tokens=1500)
-        if payload.context_chunks and conv_turn_kind not in {"acknowledgement", "gratitude"}
+        if payload.context_chunks
+        and conv_turn_kind not in {"greeting", "acknowledgement", "gratitude"}
         else ""
     )
-    if conv_turn_kind == "acknowledgement":
+    if conv_turn_kind == "greeting":
+        if lang_code == "en":
+            system_content += (
+                "\n[CONVERSATIONAL TURN — GREETING]\n"
+                "The user just greeted you.\n"
+                "- Reply STRICTLY in warm, natural English in 1-2 short sentences.\n"
+                "- Greet them back, briefly introduce yourself as VISION (NAU Sfax: IIT, ISB, "
+                "ISA), and ask how you can help them today.\n"
+                "- Do NOT cite documents [Source N], do NOT list full program catalogs, and do "
+                "NOT mention missing documents.\n"
+            )
+        elif lang_code == "ar-TN-arabizi" or detected_dialect == "Arabizi":
+            system_content += (
+                "\n[CONVERSATIONAL TURN — TUNISIAN GREETING]\n"
+                "The user just greeted you in Tunisian Arabizi.\n"
+                "- Reply warmly and clearly in 1-2 short sentences using natural Tunisian "
+                "conversational French-Arabizi (e.g. '3aslema / Mar7ba bik!' + clear French "
+                "or simple Tunisian words — ONLY Latin characters, NEVER Hindi or other scripts).\n"
+                "- Briefly introduce yourself as VISION (IIT, ISB, ISA — NAU Sfax) and ask how "
+                "you can help them today.\n"
+                "- Do NOT cite [Source N], do NOT dump lists of programs, and do NOT mention "
+                "missing documents.\n"
+            )
+        elif lang_code in {"ar-TN", "ar"}:
+            register_ar = "الدارجة التونسية" if lang_code == "ar-TN" else "العربية الفصحى"
+            system_content += (
+                f"\n[توجيه المحادثة — تحية]\n"
+                f"ألقى المستخدم التحية. رد التحية بلطف وبجملة أو جملتين قصيرتين بـ{register_ar} "
+                "فقط، عرّف بنفسك كـ VISION للتوجيه في IIT و ISB و ISA، واسأله كيف تنجم تعاونه "
+                "اليوم، دون ذكر مصادر [Source N] ودون سرد قوائم اختصاصات.\n"
+            )
+        else:
+            system_content += (
+                "\n[CONSIGNE DE TOUR CONVERSATIONNEL — SALUTATION]\n"
+                "L'utilisateur vient de te saluer.\n"
+                "- Réponds chaleureusement en 1 à 2 phrases courtes en français : salue-le, "
+                "présente-toi brièvement comme VISION (IIT, ISB, ISA — NAU Sfax) et demande-lui "
+                "comment tu peux l'aider aujourd'hui.\n"
+                "- Ne cite aucune source [Source N], ne liste pas les filières et ne mentionne "
+                "aucun document manquant.\n"
+            )
+    elif conv_turn_kind == "acknowledgement":
         if lang_code == "en":
             system_content += (
                 "\n[CONVERSATIONAL TURN — BRIEF ACKNOWLEDGEMENT / CLOSING]\n"
@@ -1001,11 +1047,11 @@ def _build_messages(
             system_content += (
                 "\n[CONVERSATIONAL TURN — TUNISIAN ARABIZI ACKNOWLEDGEMENT / CLOSING]\n"
                 "The user sent a brief Tunisian Arabizi acknowledgement.\n"
-                "- Reply STRICTLY in natural Tunisian Arabizi (Latin script, NOT formal French "
-                "and NOT Fusha).\n"
+                "- Reply warmly and clearly in 1 short sentence using natural Tunisian "
+                "conversational French-Arabizi (ONLY Latin characters, NEVER Hindi or other "
+                "scripts).\n"
                 "- Do NOT cite [Source N], do NOT repeat program details, and do NOT apologize.\n"
-                "- Close warmly in 1 short sentence inviting them to ask if they need anything "
-                "else.\n"
+                "- Close warmly inviting them to ask if they need anything else.\n"
             )
         elif lang_code in {"ar-TN", "ar"}:
             register_ar = "الدارجة التونسية" if lang_code == "ar-TN" else "العربية الفصحى"
@@ -1039,12 +1085,12 @@ def _build_messages(
             system_content += (
                 "\n[CONVERSATIONAL TURN — TUNISIAN ARABIZI GRATITUDE]\n"
                 "The user thanked you in Tunisian Arabizi.\n"
-                "- Reply STRICTLY in warm, natural Tunisian Arabizi (Latin script — NEVER reply "
-                "in formal French and NEVER in Fusha).\n"
+                "- Reply warmly and clearly in 1 short sentence using natural Tunisian "
+                "conversational French-Arabizi (ONLY Latin characters, NEVER Hindi or other "
+                "scripts).\n"
                 "- Do NOT apologize, mention missing documents, cite [Source N], or redirect to "
                 "the secretariat.\n"
-                "- Respond naturally in 1 short Tunisian Arabizi sentence welcoming their thanks "
-                "and letting them know they can ask anytime.\n"
+                "- Welcome their thanks and let them know they can ask anytime.\n"
             )
         elif lang_code in {"ar-TN", "ar"}:
             register_ar = "الدارجة التونسية" if lang_code == "ar-TN" else "العربية الفصحى"
@@ -1081,6 +1127,7 @@ def _build_messages(
 
     # Inject rolling memory & profile summary if available (SA-37), skipped on pure closing/thanks
     if (declared_facts or rolling_summary) and conv_turn_kind not in {
+        "greeting",
         "acknowledgement",
         "gratitude",
     }:
@@ -1098,7 +1145,7 @@ def _build_messages(
 
     # Context window bounded: last 6-8 turns (12-16 messages max, oldest to newest).
     # Pure closing/gratitude turns omit old RAG history to prevent language bleed & chunk echoes.
-    if conv_turn_kind in {"acknowledgement", "gratitude"}:
+    if conv_turn_kind in {"greeting", "acknowledgement", "gratitude"}:
         bounded_turns: list[Any] = []
     else:
         raw_history = history_turns if history_turns is not None else (payload.history or [])

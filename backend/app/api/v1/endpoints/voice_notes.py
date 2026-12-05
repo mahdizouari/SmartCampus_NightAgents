@@ -1,7 +1,7 @@
-"""REST endpoints for SmartCampus voice note transcription and review pipeline."""
+"""REST endpoints for SmartCampus voice note transcription and Voice-to-RAG pipeline."""
 
 import logging
-from typing import Annotated
+from typing import Annotated, get_args
 
 from fastapi import (
     APIRouter,
@@ -9,18 +9,21 @@ from fastapi import (
     File,
     Form,
     Header,
+    HTTPException,
     Request,
     Response,
     UploadFile,
     status,
 )
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import decode_hs256_jwt
 from app.core.rate_limit import enforce_guest_chat_rate_limit
-from app.schemas.chat import ChatMessageRequest
 from app.schemas.voice_note import (
     CampusScope,
     VoiceNoteMode,
@@ -28,13 +31,25 @@ from app.schemas.voice_note import (
     VoiceNoteProcessResponse,
     VoiceNoteTranscribeResponse,
 )
-from app.services import llm_service as chat_svc
 from app.services import whisper_service
+from app.services.guest_session_service import verify_signed_guest_cookie_token
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 _optional_bearer = HTTPBearer(auto_error=False)
+_VALID_VOICE_MODES: frozenset[str] = frozenset(get_args(VoiceNoteMode))
+_VALID_CAMPUS_SCOPES: frozenset[str] = frozenset(get_args(CampusScope))
+
+
+def _resolve_guest_cookie_session_id(request: Request) -> str | None:
+    cookie_token = request.cookies.get(settings.GUEST_SESSION_COOKIE_NAME)
+    if not cookie_token:
+        return None
+    try:
+        return str(verify_signed_guest_cookie_token(cookie_token))
+    except HTTPException:
+        return None
 
 
 @router.post(
@@ -75,25 +90,26 @@ async def post_transcribe_voice_note(
     "/process",
     response_model=VoiceNoteProcessResponse,
     status_code=status.HTTP_200_OK,
-    summary="Process user-confirmed transcript through SmartCampus agent/LLM pipeline",
+    summary="Process voice note or confirmed transcript end-to-end through Hybrid RAG & VISION",
     description=(
-        "Receives the reviewed/corrected transcript and target campus_scope. "
-        "Routes it to the VISION conversational agent and RAG pipeline with multilingual "
-        "support (French, Arabic script, Tunisian Arabizi) and school scope filtering."
+        "Supports both seamless single-call `multipart/form-data` audio uploads "
+        "(Voice -> Whisper STT -> SA-96 Arabizi/Derja expansion -> SA-61 Hybrid RAG -> "
+        "SA-63 Cited VISION reply + Redis memory) and 2-step `application/json` reviewed "
+        "transcript payloads (`VoiceNoteProcessRequest`)."
     ),
 )
 async def post_process_voice_note(
-    payload: VoiceNoteProcessRequest,
     request: Request,
     response: Response,
     x_session_id: str | None = Header(default=None, alias="X-Session-ID"),
     credentials: HTTPAuthorizationCredentials | None = Depends(_optional_bearer),
     db: AsyncSession = Depends(get_db),
 ) -> VoiceNoteProcessResponse:
-    """Step 2: Feed the confirmed transcript into the SmartCampus LLM pipeline."""
+    """Execute end-to-end Voice-to-RAG pipeline (multipart audio or JSON reviewed transcript)."""
     is_authenticated = False
     account_id: str | None = None
     candidate_id: str | None = None
+    school_scope: str | None = None
     actor_role = "guest"
 
     if credentials is not None and credentials.scheme.lower() == "bearer":
@@ -102,60 +118,101 @@ async def post_process_voice_note(
         account_id = str(claims["sub"])
         raw_cand_id = claims.get("candidate_id")
         candidate_id = str(raw_cand_id) if raw_cand_id else None
+        raw_scope = claims.get("school_scope")
+        school_scope = str(raw_scope).strip().lower() if raw_scope else None
         actor_role = str(claims.get("role") or "student").lower()
     else:
         await enforce_guest_chat_rate_limit(request, response)
+
+    content_type = (request.headers.get("content-type") or "").lower()
+
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        audio_field = form.get("audio")
+        if not isinstance(audio_field, (UploadFile, StarletteUploadFile)):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="An 'audio' file field is required for multipart voice processing.",
+            )
+
+        raw_mode = str(form.get("mode") or "auto").strip()
+        if raw_mode not in _VALID_VOICE_MODES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Invalid mode '{raw_mode}'. Expected one of: auto, derja, ar, fr.",
+            )
+        mode: VoiceNoteMode = raw_mode  # type: ignore[assignment]
+
+        raw_scope_field = str(form.get("campus_scope") or "all").strip()
+        if raw_scope_field not in _VALID_CAMPUS_SCOPES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"Invalid campus_scope '{raw_scope_field}'. "
+                    "Expected one of: all, IIT, ISB, ISA."
+                ),
+            )
+        campus_scope: CampusScope = raw_scope_field  # type: ignore[assignment]
+
+        raw_form_sid = form.get("session_id")
+        form_session_id = str(raw_form_sid).strip() if raw_form_sid else None
+
+        if is_authenticated:
+            resolved_session_id = candidate_id or account_id
+        else:
+            resolved_session_id = (
+                form_session_id or x_session_id or _resolve_guest_cookie_session_id(request)
+            )
+
+        return await whisper_service.process_audio_to_rag(
+            file=audio_field,  # type: ignore[arg-type]
+            mode=mode,
+            campus_scope=campus_scope,
+            session_id=resolved_session_id,
+            candidate_id=candidate_id,
+            account_id=account_id,
+            is_authenticated=is_authenticated,
+            actor_role=actor_role,
+            school_scope=school_scope,
+            db=db,
+        )
+
+    # Default path: application/json (2-step user-confirmed transcript flow)
+    try:
+        raw_body = await request.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid JSON payload for voice note processing.",
+        ) from exc
+
+    try:
+        payload = VoiceNoteProcessRequest.model_validate(raw_body)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=exc.errors(include_context=False),
+        ) from exc
 
     # Anti-IDOR parity with /api/v1/chat/message: authenticated callers stay bound
     # strictly to their verified JWT identity (candidate_id or account_id).
     if is_authenticated:
         resolved_session_id = candidate_id or account_id
     else:
-        resolved_session_id = payload.session_id or x_session_id
+        resolved_session_id = (
+            payload.session_id or x_session_id or _resolve_guest_cookie_session_id(request)
+        )
 
-    # Construct chat request routed to VISION agent
-    chat_payload = ChatMessageRequest(
-        message=payload.final_transcript,
-        language_hint=payload.mode if payload.mode in {"fr", "derja"} else "auto",
-        session_id=resolved_session_id,
-        isVoice=True,
+    return await whisper_service.process_voice_transcript_to_rag(
+        transcript_id=payload.transcript_id,
+        final_transcript=payload.final_transcript,
+        mode=payload.mode,
         campus_scope=payload.campus_scope,
-    )
-
-    chat_reply = await chat_svc.generate_chat_reply(
-        chat_payload,
         session_id=resolved_session_id,
         candidate_id=candidate_id,
         account_id=account_id,
         is_authenticated=is_authenticated,
         actor_role=actor_role,
+        school_scope=school_scope,
         db=db,
-    )
-
-    return VoiceNoteProcessResponse(
-        transcript_id=payload.transcript_id,
-        campus_scope=payload.campus_scope,
-        mode=payload.mode,
-        final_transcript=payload.final_transcript,
-        session_id=chat_reply.session_id,
-        sessionId=chat_reply.sessionId,
-        reply_text=chat_reply.reply_text,
-        reply=chat_reply.reply,
-        sub_agent=chat_reply.sub_agent,
-        subAgent=chat_reply.subAgent,
-        detected_language=chat_reply.detected_language,
-        detectedDialect=chat_reply.detectedDialect,
-        intent=chat_reply.intent,
-        citations=[c.model_dump() for c in chat_reply.citations],
-        suggested_actions=chat_reply.suggested_actions,
-        actionPrompt=chat_reply.actionPrompt,
-        provider=chat_reply.provider,
-        model_used=chat_reply.model_used,
-        latency_ms=chat_reply.latency_ms,
-        used_fallback=chat_reply.used_fallback,
-        comprehension_confidence=chat_reply.comprehension_confidence,
-        needs_reformulation=chat_reply.needs_reformulation,
-        reformulation_prompt=chat_reply.reformulation_prompt,
-        actor_stage=chat_reply.actor_stage,
-        candidate_status=chat_reply.candidate_status,
     )
