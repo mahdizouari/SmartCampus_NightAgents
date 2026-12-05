@@ -1,26 +1,282 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --bg-canvas: #F4F7FB;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #EEF2F7;
+  --border-subtle: #E2E8F0;
+  --ink-primary: #0F172A;
+  --ink-secondary: #334155;
+  --ink-muted: #64748B;
+  --nau-navy: #163F82;
+  --iit-blue: #1B4D9B;
+  --iit-gold: #E5AD06;
+  --isb-teal: #0F766E;
+  --isa-amber: #D97706;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: var(--bg-canvas);
+  --color-foreground: var(--ink-primary);
+  --color-nau-navy: #163F82;
+  --color-iit-blue: #1B4D9B;
+  --color-iit-gold: #E5AD06;
+  --color-isb-teal: #0F766E;
+  --color-isa-amber: #D97706;
+  --font-sans: var(--font-sans), var(--font-arabic), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans), var(--font-arabic), system-ui, -apple-system, sans-serif;
+}
+
+/* Universal pointer cursor for all interactive elements in Tailwind CSS v4 */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+a[href],
+select:not(:disabled),
+input[type="checkbox"]:not(:disabled),
+label {
+  cursor: pointer;
+}
+
+/* Subtle custom scrollbars for light-mode canvas */
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 9999px;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Interactive 3D VISION Robot & Light-Mode Motion Keyframes */
+@keyframes vision-float {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(1.2deg);
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@keyframes vision-float-subtle {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes vision-pulse-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.24);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.24);
+    opacity: 0;
+  }
+}
+
+@keyframes vision-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes vision-eq {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes msg-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modal-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-vision-float {
+  animation: vision-float 4s ease-in-out infinite;
+}
+
+.animate-vision-float-subtle {
+  animation: vision-float-subtle 3.2s ease-in-out infinite;
+}
+
+.animate-vision-pulse {
+  animation: vision-pulse-ring 1.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-vision-orbit {
+  animation: vision-orbit 2.4s linear infinite;
+}
+
+.animate-msg-enter {
+  animation: msg-enter 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-modal-enter {
+  animation: modal-enter 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes robot-nod {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  30% {
+    transform: translateY(-7px) rotate(-3deg) scale(1.04);
+  }
+  65% {
+    transform: translateY(-3px) rotate(3deg) scale(1.03);
+  }
+}
+
+@keyframes glow-breathe {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes badge-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.9) translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.bg-campus-mesh {
+  background-color: #F4F7FB;
+  background-image:
+    radial-gradient(at 12% 8%, rgba(219, 234, 254, 0.72) 0px, transparent 52%),
+    radial-gradient(at 88% 85%, rgba(254, 243, 199, 0.45) 0px, transparent 48%),
+    radial-gradient(at 85% 15%, rgba(204, 251, 241, 0.38) 0px, transparent 44%),
+    radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 24px 24px;
+}
+
+.animate-robot-nod {
+  animation: robot-nod 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-glow-breathe {
+  animation: glow-breathe 3.4s ease-in-out infinite;
+}
+
+.animate-badge-pop {
+  animation: badge-pop 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes vision-wave-hand {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  15% {
+    transform: rotate(-28deg);
+  }
+  30% {
+    transform: rotate(18deg);
+  }
+  45% {
+    transform: rotate(-24deg);
+  }
+  60% {
+    transform: rotate(12deg);
+  }
+  75% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes vision-blink {
+  0%, 92%, 100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes vision-antenna-glow {
+  0%, 100% {
+    opacity: 0.75;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+.animate-vision-wave {
+  transform-origin: 78px 72px;
+  animation: vision-wave-hand 2.4s ease-in-out infinite;
+}
+
+.animate-vision-blink {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: vision-blink 4.2s ease-in-out infinite;
+}
+
+.animate-vision-antenna {
+  transform-origin: center;
+  transform-box: fill-box;
+  animation: vision-antenna-glow 2s ease-in-out infinite;
 }

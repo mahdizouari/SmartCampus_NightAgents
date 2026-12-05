@@ -208,10 +208,10 @@ class AuthService {
         { channel: 'email', email },
         { skipAuth: true },
       );
-      const devHint = res.dev_otp_code ? ` (Code dév local : ${res.dev_otp_code})` : '';
+      const devHint = res.dev_otp_code ? ` (${res.dev_otp_code})` : '';
       return {
         success: res.success,
-        message: `Code OTP envoyé à ${email}${devHint}.`,
+        message: `Code de vérification envoyé à ${email}${devHint}.`,
         devOtpCode: res.dev_otp_code || undefined,
       };
     } catch (err: unknown) {
@@ -315,7 +315,11 @@ class AuthService {
         id: response.user.id,
         candidateId: response.user.candidate_id || undefined,
         email: response.user.email,
-        fullName: response.user.fullName || response.user.full_name || email.split('@')[0],
+        fullName:
+          (trimmedFullName && trimmedFullName.length >= 2 ? trimmedFullName : undefined) ||
+          response.user.fullName ||
+          response.user.full_name ||
+          email.split('@')[0],
         role: mappedRole,
         actorStage: mappedRole,
         school: normalizeSchoolCode(response.user.school || response.user.school_scope),
@@ -335,7 +339,7 @@ class AuthService {
         throw err;
       }
       if (code !== '123456') {
-        throw new Error('Code OTP invalide ou expiré (en mode hors-ligne, utilisez 123456).');
+        throw new Error('Code de vérification invalide ou expiré (mode hors-ligne : 123456).');
       }
       apiClient.setStoredGuestSessionId(null);
       const fallbackRole: UserRole = email.toLowerCase().startsWith('responsable')
