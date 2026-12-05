@@ -340,9 +340,50 @@ export type SourceCitation = Citation;
 
 ---
 
-### Module 3 : Orientation & Recommandation Académique (`/orientation` — SA-79 Actif)
+### Module 3 : Dossier d'Orientation & Recommandation Académique (`/orientation` — SA-78 / SA-79)
 
-#### 3.1 `POST /orientation/evaluate-eligibility` *(Actif — `backend/app/api/v1/endpoints/orientation.py`)*
+#### 3.1 Dossier de profilage candidat *(SA-78 — `backend/app/api/v1/endpoints/orientation.py`)*
+* **`POST /orientation/dossier` :** Crée ou met à jour le dossier d'orientation du visiteur ou du candidat authentifié.
+* **`GET /orientation/dossier` :** Retourne le profil académique déclaré, les écoles ciblées, les parcours préférés et le statut du dossier courant.
+* **`PATCH /orientation/dossier` :** Met à jour partiellement les notes déclarées, les préférences ou les parcours sélectionnés. Les champs absents sont conservés; un champ nullable explicitement envoyé à `null` est effacé.
+* **Contrôle d'accès « Give or Keep » :**
+  * **Visiteur (`VISITOR`) :** session invité signée obligatoire (`smartcampus_guest_session` ou `X-Session-ID`) ; état conservé dans Redis via `GuestSessionService`, protégé par `enforce_guest_chat_rate_limit`.
+  * **Candidat (`student` / `candidate` / `candidat`) :** `Authorization: Bearer <JWT>` obligatoire pour l'accès authentifié ; le candidat ne peut lire et modifier que son propre dossier, stocké dans `core.candidate` et `core.candidate_profile`.
+  * Les autres rôles reçoivent `403 Forbidden`; une session absente ou expirée est rejetée.
+* **Request Schema (`OrientationDossierUpsert`) :** tous les champs sont optionnels pour permettre la création progressive et les mises à jour partielles. `general_average` est compris entre `0` et `20`; les notes matières sont bornées par leur `grade_scale`; `target_schools` accepte `iit`, `isb` et `isa`.
+```json
+{
+  "diploma_level": "BAC",
+  "bac_section": "Section déclarée par le candidat",
+  "general_average": 15.5,
+  "subject_grades": [
+    { "subject_name": "Matière déclarée", "grade": 16.0, "grade_scale": 20.0, "coefficient": 2.0 }
+  ],
+  "target_schools": ["iit", "isb"],
+  "preferred_tracks": []
+}
+```
+* **Response `200 OK` (`OrientationDossierResponse`) :**
+```json
+{
+  "actor_stage": "VISITOR",
+  "session_id": "7f3b8b1a-9a6a-4d43-a664-984bb3014a02",
+  "candidate_id": null,
+  "status": "PROFILING",
+  "diploma_level": "BAC",
+  "bac_section": "Section déclarée par le candidat",
+  "general_average": 15.5,
+  "subject_grades": [
+    { "subject_name": "Matière déclarée", "grade": 16.0, "grade_scale": 20.0, "coefficient": 2.0 }
+  ],
+  "target_schools": ["iit", "isb"],
+  "preferred_tracks": []
+}
+```
+* **Persistance et transitions :** la première création fait avancer `ANONYMOUS` (visiteur) ou `AUTHENTICATED` (candidat) vers `PROFILING`. Le endpoint `POST /orientation/evaluate-eligibility` peut ensuite définir `ELIGIBLE` ou `INELIGIBLE` uniquement à partir du résultat déterministe; la sélection d'un parcours préféré fait avancer un dossier `ELIGIBLE` ou `INELIGIBLE` vers `ORIENTED`. Pour le candidat, les notes sont stockées dans `candidate_profile.facts` et consommées par l'évaluation lorsqu'aucune note VLM n'est disponible; les notes de relevé déjà persistées restent prioritaires. Les statuts d'admission `ADMITTED`, `WAITLIST` et `REJECTED` ne sont jamais assignables par cette API.
+* **Erreurs :** `401 Unauthorized` si l'authentification/séance invitée est invalide, `403 Forbidden` pour un rôle non autorisé ou un accès croisé candidat, `404 Not Found` si le dossier n'existe pas pour `GET` ou `PATCH`, `422 Unprocessable Entity` si le payload ou une note est invalide.
+
+#### 3.2 `POST /orientation/evaluate-eligibility` *(Actif — SA-79)*
 * **Objectif :** Exécuter en un seul appel le moteur déterministe de prérequis **`1.3_Gatekeeper`** (lu strictement depuis `core.program` et `core.program_prerequisite`, zéro règle inventée) et le scoring transparent `0–100` **`1.5_Advisor`** (`score_compatibilite()`), en retournant les 2 à 3 meilleures filières recommandées avec décomposition par critère et par matière.
 * **Contrôle d'accès « Give or Keep », Anti-IDOR & Isolation `school_scope` :**
   * **Visiteur anonyme (`VISITOR`) :** Ouvert sans authentification lorsque les faits académiques sont transmis dans le corps JSON (protégé par `enforce_guest_chat_rate_limit` ; renvoie `401 Unauthorized` si `candidate_id` est fourni sans Bearer JWT).
@@ -411,7 +452,7 @@ export type SourceCitation = Citation;
 }
 ```
 
-#### 3.2 Routes de compatibilité héritées *(Contrat historique)*
+#### 3.3 Routes de compatibilité héritées *(Contrat historique)*
 * Les routes distinctes `POST /orientation/check-eligibility` et `POST /orientation/recommend` initialement prévues dans le schéma v2 sont unifiées par **`POST /orientation/evaluate-eligibility`** (`SA-79`), qui expose simultanément `gatekeeper_results[]` (`1.3_Gatekeeper`) et `recommendations[]` (`1.5_Advisor`).
 
 ---

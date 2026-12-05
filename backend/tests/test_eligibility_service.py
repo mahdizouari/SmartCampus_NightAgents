@@ -22,6 +22,7 @@ from app.services.eligibility_service import (
     WEIGHT_GENERAL_AVERAGE,
     WEIGHT_SUBJECT_ALIGNMENT,
     _classify_specialty_family,
+    _hydrate_from_candidate_db,
     evaluate_eligibility_and_compatibility,
     evaluate_program_eligibility,
     normalize_bac_section,
@@ -353,6 +354,41 @@ class InMemoryEligibilitySession:
             return _FakeResult(rows)
 
         raise AssertionError(f"Unexpected SQLAlchemy entity queried: {entity}")
+
+
+@pytest.mark.asyncio
+async def test_hydrate_candidate_profile_uses_dossier_subject_grades():
+    candidate_id = uuid.uuid4()
+    profile = CandidateProfile(
+        candidate_id=candidate_id,
+        facts={
+            "subject_grades": [
+                {
+                    "subject_name": "Mathématiques",
+                    "grade": 17.5,
+                    "grade_scale": 20.0,
+                    "coefficient": 4.0,
+                }
+            ]
+        },
+        current_education_level="BAC",
+        declared_overall_avg=Decimal("15.25"),
+    )
+    db = InMemoryEligibilitySession(profiles=[profile], grades=[])
+
+    hydrated = await _hydrate_from_candidate_db(
+        db,
+        candidate_id,
+        EligibilityEvaluationRequest(candidate_id=candidate_id),
+    )
+
+    assert hydrated[0] == "BAC"
+    assert hydrated[3] == 15.25
+    assert len(hydrated[4]) == 1
+    assert hydrated[4][0].subject_name == "Mathématiques"
+    assert hydrated[4][0].grade == 17.5
+    assert hydrated[4][0].coefficient == 4.0
+    assert hydrated[4][0].entry_source == "DECLARED_CHAT"
 
 
 @pytest.fixture(autouse=True)

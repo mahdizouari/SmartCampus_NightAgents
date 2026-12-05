@@ -1663,6 +1663,16 @@ async def _hydrate_from_candidate_db(
                     entry_source=gr.entry_source,
                 )
             )
+    elif not merged_subjects and profile is not None:
+        profile_grades = facts.get("subject_grades")
+        if isinstance(profile_grades, list):
+            merged_subjects.extend(
+                SubjectGradeInput.model_validate(
+                    {**grade, "entry_source": "DECLARED_CHAT"}
+                )
+                for grade in profile_grades
+                if isinstance(grade, dict)
+            )
 
     return diploma_level, bac_section, diploma_specialty, general_avg, merged_subjects, interests
 
