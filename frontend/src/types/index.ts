@@ -212,6 +212,35 @@ export interface CandidateDossier {
   submittedAt: string;
 }
 
+export interface OrientationSubjectGrade {
+  subject_name: string;
+  grade: number;
+  grade_scale: number;
+  coefficient?: number | null;
+}
+
+export interface OrientationDossierUpsert {
+  diploma_level?: string | null;
+  bac_section?: string | null;
+  general_average?: number | null;
+  subject_grades?: OrientationSubjectGrade[] | null;
+  target_schools?: SchoolCodeLower[] | null;
+  preferred_tracks?: string[] | null;
+}
+
+export interface OrientationDossier {
+  actor_stage: 'VISITOR' | 'CANDIDATE';
+  session_id?: string | null;
+  candidate_id?: string | null;
+  status: CandidateStatus;
+  diploma_level?: string | null;
+  bac_section?: string | null;
+  general_average?: number | null;
+  subject_grades: OrientationSubjectGrade[];
+  target_schools: SchoolCodeLower[];
+  preferred_tracks: string[];
+}
+
 /**
  * Academic Program Catalog Entry (UI summary & live backend catalog)
  */

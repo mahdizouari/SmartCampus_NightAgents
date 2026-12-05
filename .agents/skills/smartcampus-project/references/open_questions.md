@@ -20,7 +20,6 @@ the item to "Resolved" with the date and answer).
 ## Scope to confirm
 | # | Topic | Notes |
 | :-- | :-- | :-- |
-| S1 | **ISA in scope?** | Official spec covers IIT + ISB only. ISA comes from the VisioroAI whiteboard and v2; v3 keeps it as an "announced extension" pending confirmation with M. Ben Abdallah. |
 | S2 | Actor model for the diagram | v3 merges Resp. académique + Resp. entretien into "NAU Responsable"; may need specialisation if the jury wants the spec's 6 actors. |
 | S3 | ATLAS & TTS | Optional / stretch only. |
 
@@ -42,3 +41,4 @@ the item to "Resolved" with the date and answer).
   - **STT:** `whisper-large-v3`.
 - **U7 (2026-12-03 — Repository layout):** Monorepo with `backend/` (Python 3.12, FastAPI, SQLAlchemy async + `asyncpg`, Alembic, `uv`, Ruff, Pytest), `frontend/` (Node.js 20, Next.js / React / TypeScript), `architecture/` design contracts, and `docker-compose.yml` (PostgreSQL 16 + `pgvector`, Redis, FastAPI, Next.js).
 - **U8 (2026-12-03 — Team roster & task ownership):** Groupe 3 "Night Agents" — Mehdi Zouari (Team Lead), Moataz Triki, Yassine Guermazi, Melek Rekik, Youssef Trabelsi. Concrete sprint task assignments are tracked live on GitHub Issues (`gh issue list`).
+- **S1 (2026-12-05 — ISA orientation target):** Melek confirmed that `target_schools` in SA-78 may include IIT, ISB, and ISA. This resolves the target-school scope for the candidate orientation dossier; it does not assert that ISA's official program corpus is available.
