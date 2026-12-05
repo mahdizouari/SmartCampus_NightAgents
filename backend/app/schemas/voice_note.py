@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.chat import CragStatus
 from app.schemas.session import ActorStage
 
 VoiceNoteMode = Literal["auto", "derja", "ar", "fr"]
@@ -98,5 +99,13 @@ class VoiceNoteProcessResponse(BaseModel):
     comprehension_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     needs_reformulation: bool = False
     reformulation_prompt: str | None = None
+    guardrail_triggered: bool = False
+    guardrail_action: str | None = None
     actor_stage: ActorStage = "VISITOR"
     candidate_status: str = "ANONYMOUS"
+    # Bonus-S2-4 (Voice-to-RAG): SA-61/SA-63 grounding metadata & SA-37 conversational memory
+    crag_status: CragStatus | None = None
+    has_grounding: bool | None = None
+    rolling_summary: str | None = None
+    history_turn_count: int | None = None
+    normalized_query: str | None = None

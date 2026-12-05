@@ -353,6 +353,11 @@ export interface VoiceNoteProcessResponse {
   citations?: SourceCitation[];
   crag_status?: CragStatus;
   has_grounding?: boolean;
+  rolling_summary?: string | null;
+  history_turn_count?: number | null;
+  normalized_query?: string | null;
+  guardrail_triggered?: boolean;
+  guardrail_action?: string | null;
   actor_stage?: ActorStage | string;
   candidate_status?: CandidateStatus;
 }

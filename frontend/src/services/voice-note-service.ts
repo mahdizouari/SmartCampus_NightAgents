@@ -74,6 +74,10 @@ class VoiceNoteService {
         ...payload,
         session_id: activeGuestSid,
       });
+      const returnedSid = res.session_id || res.sessionId;
+      if (returnedSid && !activeGuestSid) {
+        apiClient.setStoredGuestSessionId(returnedSid);
+      }
       const botMsg: ChatMessage = {
         id: `vis-${Date.now()}`,
         sender: 'vision',
@@ -84,6 +88,8 @@ class VoiceNoteService {
         detectedDialect: res.detectedDialect,
         recommendations: res.recommendations,
         citations: res.citations,
+        cragStatus: res.crag_status,
+        hasGrounding: res.has_grounding,
         actionPrompt: res.actionPrompt,
         actorStage: res.actor_stage
           ? normalizeRoleToActorStage(res.actor_stage, false)

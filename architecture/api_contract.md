@@ -335,9 +335,12 @@ export type SourceCitation = Citation;
   * Le registre `AgentToolDispatcher` (`backend/app/services/agent_tools_service.py`) expose les 12 outils typés Pydantic v2 de `VISION` (`1.2_Librarian` RAG + catalogue, `1.3_Gatekeeper` éligibilité, `1.4_Reader` statut OCR relevé, `1.5_Advisor` score de compatibilité, `1.6_Registrar` pré-remplissage / soumission outbox / QCM / lecture seule `core.slot`) avec appel de fonctions OpenAI-compatible (`AGENT_LLM_TOOL_CALLING_ENABLED`) et routage déterministe multilingue en repli.
   * Chaque tentative d'appel d'outil est tracée dans `ChatMessageResponse.tool_calls[]` (`tool_name`, `sub_agent`, `permission_level`, `arguments`, `status`, `result_summary`, `source_attribution`, `latency_ms`, `error`).
 
-#### 2.2 `POST /voice-notes/transcribe` & `POST /voice-notes/process`
-* **Étape 1 (`POST /voice-notes/transcribe`, `multipart/form-data`) :** Transcrit un enregistrement vocal (`webm`, `mp4`, `m4a`, `mp3`, `wav`, `ogg` `<= 25 Mo`) via Whisper STT local sans clé (`WHISPER_PROVIDER=local`, `whisper-large-v3`) et retourne `VoiceNoteTranscribeResponse` avec `requires_review: true` **sans appeler le LLM avant validation utilisateur**.
-* **Étape 2 (`POST /voice-notes/process`, `application/json`) :** Transmet la transcription relue/corrigée (`final_transcript`, `transcript_id`, `campus_scope`, `mode`) au superviseur `VISION` et retourne `VoiceNoteProcessResponse` (incluant `actor_stage` et `candidate_status`).
+#### 2.2 `POST /voice-notes/transcribe` & `POST /voice-notes/process` *(Bonus-3 & Bonus-S2-4 Voice-to-RAG)*
+* **Étape 1 (`POST /voice-notes/transcribe`, `multipart/form-data`) :** Transcrit un enregistrement vocal (`webm`, `mp4`, `m4a`, `mp3`, `wav`, `ogg` `<= 25 Mo`) via Whisper STT (`whisper-large-v3`, local sans clé ou Groq/OpenAI-compatible) et retourne `VoiceNoteTranscribeResponse` avec `requires_review: true` **sans appeler le LLM avant validation utilisateur**.
+* **Étape 2 / Pipeline bout-en-bout (`POST /voice-notes/process`) :**
+  * **Mode 1-appel (`multipart/form-data`, Bonus-S2-4) :** Reçoit directement `audio` (`UploadFile`) + `mode` (`auto | derja | ar | fr`) + `campus_scope` (`all | IIT | ISB | ISA`) + `session_id` optionnel → exécute `Whisper STT` → normalisation/expansion bilingue Arabizi/Derja (`SA-96`) → recherche hybride RAG (`SA-61`) → réponse `VISION` citée (`SA-63`) avec conservation de la mémoire conversationnelle Redis (`SA-37`) sur le même `session_id` entre tours vocaux et textuels.
+  * **Mode 2-étapes confirmé (`application/json`, `VoiceNoteProcessRequest`) :** Reçoit la transcription relue/corrigée (`final_transcript`, `transcript_id`, `campus_scope`, `mode`, `session_id`) et exécute exactement le même pipeline SA-96 → SA-61 RAG → VISION cité.
+  * **Réponse (`VoiceNoteProcessResponse`) :** Retourne `transcript_id`, `final_transcript`, `session_id`/`sessionId`, `reply`/`reply_text`, `citations[]`, `crag_status`, `has_grounding`, `rolling_summary`, `history_turn_count`, `normalized_query`, `guardrail_triggered`, `guardrail_action`, `actor_stage` et `candidate_status`.
 
 ---
 
