@@ -5,6 +5,7 @@ from app.services import (
     chunking_service,
     eligibility_service,
     embedding_service,
+    orientation_journey_service,
     rag_retrieval_service,
     whisper_service,
 )
@@ -21,6 +22,7 @@ __all__ = [
     "chunking_service",
     "eligibility_service",
     "embedding_service",
+    "orientation_journey_service",
     "rag_retrieval_service",
 ]
 
