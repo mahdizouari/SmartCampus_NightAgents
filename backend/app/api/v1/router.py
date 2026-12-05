@@ -11,6 +11,7 @@ from app.api.v1.endpoints import (
     knowledge,
     orientation,
     preinscriptions,
+    qcm,
     rag,
     voice_notes,
 )
@@ -88,6 +89,13 @@ api_router.include_router(
     preinscriptions.router,
     prefix="/preinscriptions",
     tags=["Pre-inscriptions (1.6_Registrar)"],
+)
+
+# Include interactive adaptive QCM session endpoints under /api/v1/qcm (1.6_Registrar — SA-87)
+api_router.include_router(
+    qcm.router,
+    prefix="/qcm",
+    tags=["QCM Sessions (1.6_Registrar)"],
 )
 
 # Include interview slot & appointment scheduling endpoints under /api/v1/appointments (SA-83)
