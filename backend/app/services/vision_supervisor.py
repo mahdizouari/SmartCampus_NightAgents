@@ -41,6 +41,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -56,7 +57,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.deps import is_candidate_role, resolve_actor_stage
 from app.models.catalog import Program
-from app.models.users import CandidateProfile, OutboxEvent
+from app.models.users import Candidate, CandidateProfile, OutboxEvent
 from app.schemas.agent import (
     FORBIDDEN_AGENT_STATUSES,
     OUTBOX_EVENT_BY_STATUS,
@@ -89,6 +90,15 @@ from app.services.arabizi_normalizer import normalize_arabizi_to_french
 from app.services.guardrail_service import (
     check_input_guardrail,
     check_output_guardrail,
+)
+from app.services.orientation_journey_service import (
+    _POST_ORIENTATION_STATUSES,
+    _VALID_JOURNEY_STATUSES,
+    advance_orientation_journey,
+    build_guest_session_patch,
+    build_profile_state,
+    extract_profile_facts_from_message,
+    is_explicit_program_comparison,
 )
 from app.services.subagent_configs import DEFAULT_SUBAGENT_CONFIGS as DEFAULT_SUBAGENT_CONFIGS
 from app.services.subagent_configs import (
@@ -1528,6 +1538,7 @@ class VisionSupervisor:
         #      authenticated students read PostgreSQL CandidateProfile via JWT candidate_id.
         declared_facts: dict[str, Any] = dict(state.get("declared_facts") or {})
         existing_summary: str | None = state.get("rolling_summary") or None
+        restored_status: CandidateStatus = state.get("candidate_status", "ANONYMOUS")
 
         if not is_authenticated:
             guest_svc = llm_mod.GuestSessionService(
@@ -1551,6 +1562,13 @@ class VisionSupervisor:
                             declared_facts[field_name] = guest_data[field_name]
                     if guest_data.get("rolling_summary"):
                         existing_summary = str(guest_data["rolling_summary"])
+                    raw_step = guest_data.get("step")
+                    if (
+                        restored_status == "ANONYMOUS"
+                        and isinstance(raw_step, str)
+                        and raw_step in _VALID_JOURNEY_STATUSES
+                    ):
+                        restored_status = raw_step  # type: ignore[assignment]
             except Exception as exc:
                 logger.debug("Unable to read guest session from Redis for %s: %s", session_id, exc)
 
@@ -1576,6 +1594,18 @@ class VisionSupervisor:
                         )
                     if cand_profile.summary and not existing_summary:
                         existing_summary = cand_profile.summary
+                    prof_journey = (
+                        cand_profile.facts.get("orientation_journey")
+                        if isinstance(cand_profile.facts, dict)
+                        else None
+                    )
+                    if (
+                        isinstance(prof_journey, dict)
+                        and restored_status == "AUTHENTICATED"
+                        and isinstance(prof_journey.get("stage"), str)
+                        and prof_journey["stage"] in _VALID_JOURNEY_STATUSES
+                    ):
+                        restored_status = prof_journey["stage"]  # type: ignore[assignment]
             except Exception as exc:
                 logger.debug(
                     "Unable to read CandidateProfile for %s: %s",
@@ -1588,6 +1618,14 @@ class VisionSupervisor:
                     pass
 
         user_message = str(state.get("user_message") or "")
+        extracted_facts, newly_extracted = extract_profile_facts_from_message(
+            user_message,
+            existing_facts=declared_facts,
+            campus_scope=state.get("campus_scope", "all"),
+        )
+        if newly_extracted:
+            declared_facts = extracted_facts
+
         rolling_summary = llm_mod.build_rolling_summary(
             declared_facts=declared_facts,
             recent_turns=history_turns,
@@ -1598,6 +1636,19 @@ class VisionSupervisor:
         # 3. Arabizi pre-normalization + intent & confidence assessment
         lang_code = str(state.get("detected_language") or "fr")
         dialect = state.get("detected_dialect", "French")
+
+        # Preserve prior conversation language on purely numeric slot-fill replies (e.g. "15.5")
+        journey_meta = declared_facts.get("orientation_journey")
+        if (
+            isinstance(journey_meta, dict)
+            and not re.search(r"[a-zA-ZÀ-ÿ\u0600-\u06ff]", user_message)
+            and journey_meta.get("last_language")
+        ):
+            lang_code = str(journey_meta["last_language"])
+            saved_dialect = journey_meta.get("last_dialect")
+            if saved_dialect in {"French", "Tunisian_Derja", "Arabizi"}:
+                dialect = saved_dialect  # type: ignore[assignment]
+
         arabizi_norm = normalize_arabizi_to_french(user_message)
 
         intent, sub_agent, action_prompt, suggested_actions = llm_mod.classify_intent_and_subagent(
@@ -1615,6 +1666,63 @@ class VisionSupervisor:
                 intent=intent,
             )
 
+        # SA-74: Progressive multi-turn orientation slot-filling continuation
+        is_social_turn = llm_mod.is_no_rag_conversational_turn(user_message)
+        in_active_profiling = restored_status == "PROFILING" or bool(
+            isinstance(journey_meta, dict) and journey_meta.get("awaiting_slot")
+        )
+        has_academic_facts = bool(
+            set(newly_extracted)
+            & {"diploma_type", "bac_section", "diploma_specialty", "average", "subjects"}
+        )
+        has_interest_followup = in_active_profiling and bool(
+            set(newly_extracted) & {"interests", "preferred_school"}
+        )
+        is_arabic_orientation_ask = intent == "GENERAL_ORIENTATION" and any(
+            cue in user_message for cue in ("التوجيه", "توجيه", "اختيار التخصص", "نحب نعرف اختصاصي")
+        )
+        is_declarative_slot_reply = (
+            in_active_profiling
+            and has_academic_facts
+            and intent == "INQUIRE_PROGRAMS"
+            and "?" not in user_message
+            and "؟" not in user_message
+            and not re.search(
+                r"\b(quels?|quelles?|combien|frais|tarif|chnoma|chnoua|9adech|comment)\b|"
+                r"(ما هي|كم|قداش)",
+                user_message,
+                re.IGNORECASE,
+            )
+        )
+        if is_arabic_orientation_ask:
+            intent = "TRACK_RECOMMENDATION"
+            sub_agent = "1.5_Advisor"
+            confidence = max(confidence, 0.90)
+            needs_reformulation = False
+        elif (
+            not is_social_turn
+            and (
+                (
+                    intent in {"GENERAL_ORIENTATION", "CLARIFICATION_REQUIRED"}
+                    and (has_academic_facts or has_interest_followup)
+                )
+                or is_declarative_slot_reply
+            )
+        ):
+            confidence = max(confidence, 0.90)
+            needs_reformulation = False
+            preview = build_profile_state(
+                declared_facts,
+                current_status=restored_status,
+                campus_scope=state.get("campus_scope", "all"),
+            )
+            if preview.is_ready_for_scoring:
+                intent = "TRACK_RECOMMENDATION"
+                sub_agent = "1.5_Advisor"
+            else:
+                intent = "CHECK_ELIGIBILITY"
+                sub_agent = "1.3_Gatekeeper"
+
         reformulation_msg = (
             llm_mod._build_reformulation_fallback_reply(lang_code, dialect)
             if needs_reformulation
@@ -1623,6 +1731,9 @@ class VisionSupervisor:
 
         updates: dict[str, Any] = {
             "nodes_visited": visited,
+            "candidate_status": restored_status,
+            "detected_language": lang_code,
+            "detected_dialect": dialect,
             "recent_turns": [_serialize_turn(t) for t in history_turns],
             "history_turn_count": len(history_turns),
             "declared_facts": declared_facts,
@@ -1765,6 +1876,140 @@ class VisionSupervisor:
                 custom_out["nodes_visited"] = visited
                 custom_out.setdefault("active_sub_agent", sub_agent)
                 return custom_out
+
+            # 2b. SA-74 Progressive Orientation Journey (Steps 1–4: 1.3_Gatekeeper & 1.5_Advisor)
+            configurable = config.get("configurable") or {}
+            has_explicit_tools = bool(configurable.get("requested_tool_calls"))
+            user_msg = str(state.get("user_message") or "")
+            facts_now = state.get("declared_facts") or {}
+            has_journey_context = bool(
+                facts_now.get("orientation_journey")
+                or facts_now.get("diploma_type")
+                or facts_now.get("bac_section")
+                or facts_now.get("average") is not None
+                or facts_now.get("declared_overall_avg") is not None
+            )
+            if (
+                sub_agent in {"1.3_Gatekeeper", "1.5_Advisor"}
+                and not has_explicit_tools
+                and (not is_explicit_program_comparison(user_msg) or has_journey_context)
+            ):
+                journey_res = await advance_orientation_journey(
+                    context.db,
+                    message=user_msg,
+                    existing_facts=facts_now,
+                    current_status=state.get("candidate_status", "ANONYMOUS"),
+                    lang_code=str(state.get("detected_language") or "fr"),
+                    dialect=state.get("detected_dialect", "French"),
+                    is_authenticated=context.is_authenticated,
+                    campus_scope=context.campus_scope,
+                    candidate_id=context.candidate_id,
+                )
+                if journey_res.handled:
+                    import app.services.llm_service as llm_mod
+                    from app.services import rag_qa_service
+
+                    resolved_sub: VisionSubAgent = (
+                        "1.5_Advisor"
+                        if (
+                            journey_res.evaluation is not None
+                            and bool(journey_res.evaluation.recommendations)
+                        )
+                        else sub_agent
+                    )
+
+                    # When SA-79 computed concrete eligibility/shortlist from PostgreSQL, return
+                    # the grounded, cited top 2–3 shortlist directly (zero LLM score invention).
+                    if journey_res.evaluation is not None:
+                        citations_dicts = [c.model_dump() for c in journey_res.citations]
+                        tool_dicts = [tc.model_dump() for tc in journey_res.tool_calls]
+                        return {
+                            "nodes_visited": visited,
+                            "active_sub_agent": resolved_sub,
+                            "candidate_status": journey_res.next_status,
+                            "declared_facts": journey_res.updated_declared_facts,
+                            "draft_reply": journey_res.reply_text,
+                            "citations": citations_dicts,
+                            "retrieved_chunks": citations_dicts,
+                            "tool_calls": [*(state.get("tool_calls") or []), *tool_dicts],
+                            "action_prompt": journey_res.action_prompt,
+                            "suggested_actions": journey_res.suggested_actions,
+                            "crag_status": "GROUNDED" if citations_dicts else None,
+                            "has_grounding": bool(citations_dicts),
+                            "provider": "orientation_journey",
+                            "model_used": "sa74-orientation-journey-v1",
+                            "used_fallback": False,
+                        }
+
+                    # Slot-filling turn (profile still incomplete):
+                    # 1. If the user asked a specific factual academic policy question (e.g.
+                    #    "Quelle est la moyenne minimale exigée pour la passerelle Bac+3 ?")
+                    #    without supplying personal grades, preserve SA-61/CRAG grounding & refusal.
+                    # 2. If a live LLM provider (Ollama / OpenAI-compatible with key) is active,
+                    #    delegate phrasing through _generate_reply_with_provider (runs SA-61 RAG
+                    #    + live LLM + output_guardrail) while persisting PROFILING state.
+                    active_settings = llm_mod.settings
+                    provider_name = str(active_settings.LLM_PROVIDER).lower().strip()
+                    has_api_key = bool(str(active_settings.LLM_API_KEY).strip())
+                    can_call_live_llm = provider_name == "ollama" or (
+                        provider_name == "openai_compatible" and has_api_key
+                    )
+                    is_factual_policy_q = (
+                        rag_qa_service.is_specific_factual_academic_query(user_msg)
+                        and journey_res.profile.average is None
+                        and not journey_res.profile.bac_section
+                    )
+                    if is_factual_policy_q:
+                        gen = await self._generate_reply_with_provider(
+                            sub_agent=resolved_sub,
+                            state=state,
+                            config=config,
+                        )
+                        return {
+                            "nodes_visited": visited,
+                            "active_sub_agent": resolved_sub,
+                            "candidate_status": state.get("candidate_status", "ANONYMOUS"),
+                            "declared_facts": facts_now,
+                            **gen,
+                        }
+
+                    if can_call_live_llm:
+                        gen = await self._generate_reply_with_provider(
+                            sub_agent=resolved_sub,
+                            state={
+                                **state,
+                                "candidate_status": journey_res.next_status,
+                                "declared_facts": journey_res.updated_declared_facts,
+                            },
+                            config=config,
+                        )
+                        return {
+                            "nodes_visited": visited,
+                            "active_sub_agent": resolved_sub,
+                            "candidate_status": journey_res.next_status,
+                            "declared_facts": journey_res.updated_declared_facts,
+                            "action_prompt": journey_res.action_prompt,
+                            "suggested_actions": journey_res.suggested_actions,
+                            **gen,
+                        }
+
+                    return {
+                        "nodes_visited": visited,
+                        "active_sub_agent": resolved_sub,
+                        "candidate_status": journey_res.next_status,
+                        "declared_facts": journey_res.updated_declared_facts,
+                        "draft_reply": journey_res.reply_text,
+                        "citations": [],
+                        "retrieved_chunks": [],
+                        "tool_calls": list(state.get("tool_calls") or []),
+                        "action_prompt": journey_res.action_prompt,
+                        "suggested_actions": journey_res.suggested_actions,
+                        "crag_status": None,
+                        "has_grounding": False,
+                        "provider": "orientation_journey",
+                        "model_used": "sa74-orientation-journey-v1",
+                        "used_fallback": False,
+                    }
 
             # 3. Execute explicit or dynamically selected sub-agent tools (SA-70)
             tool_records, tool_chunks, gate_prompt, rag_tool_meta = (
@@ -1920,31 +2165,104 @@ class VisionSupervisor:
             logger.debug("Unable to persist hot turns to Redis for %s: %s", memory_scope_key, exc)
 
         # NEVER write authenticated summaries/state into GuestSessionService (prevents IDOR leaks).
+        declared_facts_state: dict[str, Any] = dict(state.get("declared_facts") or {})
+        current_status_state: CandidateStatus = state.get("candidate_status", "ANONYMOUS")
         if not is_authenticated:
             guest_ttl = settings.GUEST_SESSION_TTL_SECONDS
             guest_svc = llm_mod.GuestSessionService(
                 redis_client=redis_client,
                 default_ttl=guest_ttl,
             )
+            guest_patch = build_guest_session_patch(
+                declared_facts=declared_facts_state,
+                candidate_status=current_status_state,
+                rolling_summary=rolling_summary,
+            )
             try:
                 await guest_svc.update_fields(
                     session_id,
-                    {"rolling_summary": rolling_summary},
+                    guest_patch,
                     ttl_seconds=guest_ttl,
                 )
             except Exception as exc:
                 logger.debug(
-                    "Unable to persist guest rolling_summary to Redis for %s: %s", session_id, exc
+                    "Unable to persist guest session state to Redis for %s: %s", session_id, exc
                 )
 
         # Anti-IDOR: persist CandidateProfile ONLY using the authenticated JWT candidate_id.
         if is_authenticated and candidate_id and db is not None:
             try:
                 cand_uuid = UUID(str(candidate_id))
+                has_journey_facts = bool(declared_facts_state.get("orientation_journey"))
                 cand_profile = await db.get(CandidateProfile, cand_uuid)
+                cand_row = (
+                    await db.get(Candidate, cand_uuid)
+                    if (has_journey_facts or cand_profile is None)
+                    else None
+                )
+                now = datetime.now(UTC)
+                db_mutated = False
+                if (
+                    cand_profile is None
+                    and has_journey_facts
+                    and isinstance(cand_row, Candidate)
+                ):
+                    cand_profile = CandidateProfile(
+                        candidate_id=cand_uuid,
+                        facts={},
+                        summary="",
+                    )
+                    db.add(cand_profile)
                 if cand_profile:
                     cand_profile.summary = rolling_summary[:1200]
-                    cand_profile.updated_at = datetime.now(UTC)
+                    if declared_facts_state and isinstance(
+                        getattr(cand_profile, "facts", None), dict
+                    ):
+                        merged_pg_facts = dict(cand_profile.facts)
+                        merged_pg_facts.update(declared_facts_state)
+                        cand_profile.facts = merged_pg_facts
+                    if declared_facts_state.get("current_education_level"):
+                        cand_profile.current_education_level = str(
+                            declared_facts_state["current_education_level"]
+                        )
+                    if declared_facts_state.get("current_specialty"):
+                        cand_profile.current_specialty = str(
+                            declared_facts_state["current_specialty"]
+                        )
+                    if declared_facts_state.get("declared_overall_avg") is not None:
+                        cand_profile.declared_overall_avg = Decimal(
+                            f"{float(declared_facts_state['declared_overall_avg']):.2f}"
+                        )
+                    cand_profile.updated_at = now
+                    db_mutated = True
+                if has_journey_facts:
+                    if (
+                        isinstance(cand_row, Candidate)
+                        and cand_row.status not in _POST_ORIENTATION_STATUSES
+                    ):
+                        prev_status = cand_row.status
+                        try:
+                            assert_vision_status_transition_allowed(
+                                current_status_state,
+                                current_status=prev_status,
+                            )
+                            cand_row.status = current_status_state
+                            if (
+                                declared_facts_state.get("preferred_school")
+                                and not cand_row.school_target
+                            ):
+                                cand_row.school_target = str(
+                                    declared_facts_state["preferred_school"]
+                                ).lower()
+                            cand_row.updated_at = now
+                            db_mutated = True
+                        except (PermissionError, ValueError):
+                            logger.debug(
+                                "Skipped Candidate.status update %s -> %s",
+                                prev_status,
+                                current_status_state,
+                            )
+                if db_mutated:
                     await db.commit()
             except Exception as exc:
                 logger.debug("Unable to update CandidateProfile summary in DB: %s", exc)
