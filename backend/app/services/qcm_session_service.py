@@ -49,6 +49,7 @@ from app.schemas.agent import assert_vision_status_transition_allowed
 from app.schemas.qcm import (
     HITL_QCM_NOTICE,
     QcmAnswerRequest,
+    QcmCandidateEvaluationSummary,
     QcmQuestionPublic,
     QcmSessionResponse,
     QcmSessionStartRequest,
@@ -60,7 +61,13 @@ from app.services.qcm_bank_service import (
     QCM_FILIERES_BY_SCHOOL,
     QcmDifficulty,
     QcmQuestion,
+    QcmSchoolCode,
     query_question_bank,
+)
+from app.services.qcm_evaluation_service import (
+    build_candidate_evaluation_summary,
+    build_qcm_diagnostic_summary,
+    grade_qcm_answers,
 )
 from app.services.vision_supervisor import (
     build_outbox_handoff_spec,
@@ -259,6 +266,13 @@ def _build_session_response(
         else None
     )
 
+    raw_summary = state.get("evaluation_summary") if state.get("status") == "SUBMITTED" else None
+    evaluation_summary = (
+        QcmCandidateEvaluationSummary.model_validate(raw_summary)
+        if raw_summary is not None
+        else None
+    )
+
     return QcmSessionResponse(
         session_id=UUID(str(state["session_id"])),
         candidate_id=UUID(str(state["candidate_id"])),
@@ -285,6 +299,7 @@ def _build_session_response(
         score_pct=float(state["score_pct"]) if state.get("score_pct") is not None else None,
         candidate_status=candidate_status,
         hitl_notice=HITL_QCM_NOTICE,
+        evaluation_summary=evaluation_summary,
     )
 
 
@@ -610,8 +625,15 @@ async def submit_qcm_session(
     ordered_answers = [
         answers_map[qid] for qid in state["asked_question_ids"] if qid in answers_map
     ]
-    correct_count = sum(1 for item in ordered_answers if item["is_correct"])
-    score_pct = round((correct_count / total_questions) * 100.0, 2)
+    typed_school: QcmSchoolCode = school_code  # type: ignore[assignment]
+    grading = grade_qcm_answers(typed_school, ordered_answers)
+    diagnostic = build_qcm_diagnostic_summary(grading, filiere=state.get("filiere"))
+    candidate_summary = build_candidate_evaluation_summary(grading, diagnostic)
+    correct_count = grading.correct_count
+    score_pct = grading.score_pct
+    category_scores_payload = {
+        cat: item.model_dump() for cat, item in grading.category_scores.items()
+    }
     now = datetime.now(UTC)
 
     qcm_result = school_models.qcm_result(
@@ -659,7 +681,12 @@ async def submit_qcm_session(
             "dossier_id": str(dossier.id),
             "preinscription_id": str(preinscription.id),
             "total_questions": total_questions,
+            "correct_count": correct_count,
             "score_pct": score_pct,
+            "category_scores": category_scores_payload,
+            "strengths": diagnostic.strengths,
+            "areas_to_probe_in_interview": diagnostic.areas_to_probe_in_interview,
+            "hitl_notice": diagnostic.hitl_notice,
             "submitted_via": "1.6_Registrar",
         },
     )
@@ -672,6 +699,7 @@ async def submit_qcm_session(
     state["updated_at"] = now.isoformat()
     state["qcm_result_id"] = str(qcm_result.id)
     state["score_pct"] = score_pct
+    state["evaluation_summary"] = candidate_summary.model_dump()
     await _save_session_state(session_id, state, redis_client=redis_client)
 
     if evaluator_hook is not None:
