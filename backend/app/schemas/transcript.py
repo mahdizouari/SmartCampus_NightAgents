@@ -12,6 +12,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.preinscription import PreinscriptionPrefillResponse
+
 DocumentType = Literal["RELEVE_BAC", "RELEVE_UNIVERSITAIRE"]
 
 DiplomaStage = Literal["BAC", "L1", "L2", "L3", "PREPA_1", "PREPA_2", "M1", "OTHER"]
@@ -251,6 +253,7 @@ class TranscriptProfileSyncResponse(BaseModel):
     needs_manual_review: bool = True
     low_confidence_flags: list[LowConfidenceFlag] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    preinscription_prefill: PreinscriptionPrefillResponse | None = None
     synced_at: datetime
 
 

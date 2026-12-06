@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -22,6 +23,10 @@ from app.models.users import (
     CandidateDocument,
     CandidateProfile,
     DeclaredGrade,
+)
+from app.schemas.eligibility import (
+    EligibilityEvaluationResponse,
+    ProgramCompatibilityRecommendation,
 )
 
 SAMPLE_BAC_JPG = (
@@ -125,15 +130,38 @@ class FakeTranscriptProfileAsyncSession:
         if "core.document" in sql_str:
             cid = next((v for k, v in params.items() if "candidate_id" in k), None)
             items = [d for d in self.documents.values() if d.candidate_id == cid]
+            if statement._limit_clause is not None:
+                items = [
+                    document
+                    for document in items
+                    if document.type in {"RELEVE_BAC", "RELEVE_UNIVERSITAIRE"}
+                ]
+                items.sort(key=lambda document: (document.uploaded_at, document.id), reverse=True)
+                items = items[:1]
             return _FakeResult(items)
 
         if "core.declared_grades" in sql_str:
             cid = next((v for k, v in params.items() if "candidate_id" in k), None)
             stage = next((v for k, v in params.items() if "diploma_stage" in k), None)
+            source_document_id = next(
+                (v for k, v in params.items() if "source_document_id" in k),
+                None,
+            )
+            accepted_sources = {
+                source
+                for key, value in params.items()
+                if "entry_source" in key
+                for source in (value if isinstance(value, (list, tuple, set)) else [value])
+            }
             items = [
                 g
                 for g in self.grades.values()
                 if g.candidate_id == cid and (stage is None or g.diploma_stage == stage)
+                and (
+                    source_document_id is None
+                    or g.source_document_id == source_document_id
+                )
+                and (not accepted_sources or g.entry_source in accepted_sources)
             ]
             return _FakeResult(items)
 
@@ -349,6 +377,11 @@ def test_sync_high_confidence_bac_updates_profile_grades_and_audit(
     assert body["needs_manual_review"] is False
     assert body["low_confidence_flags"] == []
     assert all(g["entry_source"] == "VLM_CONFIRMED" for g in body["grades"])
+    assert body["preinscription_prefill"]["verification_status"] == "CONFIRMED_BY_STUDENT"
+    assert body["preinscription_prefill"]["bac_section"] == "Mathématiques"
+    assert body["preinscription_prefill"]["diploma_stage"] == "BAC"
+    assert body["preinscription_prefill"]["general_average"] == pytest.approx(11.51)
+    assert len(body["preinscription_prefill"]["key_subject_grades"]) == 3
 
     # Verify PostgreSQL models were updated and prior facts preserved
     assert fake_db.committed is True
@@ -370,6 +403,159 @@ def test_sync_high_confidence_bac_updates_profile_grades_and_audit(
     assert prof_body["current_specialty"] == "Mathématiques"
     assert len(prof_body["documents"]) == 1
     assert len(prof_body["grades"]) == 3
+
+    prefill_response = client.get(
+        "/api/v1/preinscriptions/prefill",
+        headers={"Authorization": f"Bearer {stu_token}"},
+    )
+    assert prefill_response.status_code == 200
+    prefill_body = prefill_response.json()
+    assert prefill_body["candidate_id"] == str(cand_id)
+    assert prefill_body["verification_status"] == "CONFIRMED_BY_STUDENT"
+    assert prefill_body["eligibility_status"] == "INELIGIBLE"
+    assert len(prefill_body["key_subject_grades"]) == 3
+
+
+def test_preinscription_prefill_requires_the_latest_transcript_to_be_confirmed(
+    client: TestClient,
+    fake_db: FakeTranscriptProfileAsyncSession,
+):
+    """Pending and RH-review transcript states must never feed eligibility scoring."""
+    acc_id, cand_id = _seed_candidate(fake_db)
+    stu_token = create_access_token(
+        account_id=str(acc_id),
+        role="student",
+        candidate_id=str(cand_id),
+    )
+
+    pending = client.post(
+        "/api/v1/documents/sync-transcript-profile",
+        headers={"Authorization": f"Bearer {stu_token}"},
+        json={"extraction": _sample_bac_extraction_dict()},
+    )
+    assert pending.status_code == 200
+    assert pending.json()["preinscription_prefill"] is None
+
+    response = client.get(
+        "/api/v1/preinscriptions/prefill",
+        headers={"Authorization": f"Bearer {stu_token}"},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"]["error_code"] == "TRANSCRIPT_CONFIRMATION_REQUIRED"
+
+
+def test_preinscription_prefill_requires_an_authenticated_candidate(
+    client: TestClient,
+    fake_db: FakeTranscriptProfileAsyncSession,
+):
+    """Visitors and staff cannot use the candidate-only prefill endpoint."""
+    anonymous = client.get("/api/v1/preinscriptions/prefill")
+    admin_token = create_access_token(account_id=str(uuid4()), role="admin")
+    staff = client.get(
+        "/api/v1/preinscriptions/prefill",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+
+    assert anonymous.status_code == 401
+    assert staff.status_code == 403
+
+
+def test_prefill_evaluates_only_confirmed_document_grades_and_returns_eligible_programs(
+    client: TestClient,
+    fake_db: FakeTranscriptProfileAsyncSession,
+):
+    """Confirmed persisted grades reach SA-79 and only ELIGIBLE recommendations are exposed."""
+    acc_id, cand_id = _seed_candidate(fake_db)
+    stu_token = create_access_token(
+        account_id=str(acc_id),
+        role="student",
+        candidate_id=str(cand_id),
+    )
+    eligibility = EligibilityEvaluationResponse(
+        overall_status="ELIGIBLE",
+        normalized_entry_track="bac",
+        recommendations=[
+            ProgramCompatibilityRecommendation(
+                rank=1,
+                program_id=uuid4(),
+                program_code="IIT-TEST-ELIGIBLE",
+                program_title="Programme de test",
+                school_code="iit",
+                degree_level="licence",
+                degree_title="Licence",
+                duration_years=3,
+                eligibility_verdict="ELIGIBLE",
+                compatibility_score=84.5,
+                explanation="Pré-évaluation indicative.",
+                source_document="catalogue de test",
+            ),
+            ProgramCompatibilityRecommendation(
+                rank=2,
+                program_id=uuid4(),
+                program_code="IIT-TEST-CONDITIONAL",
+                program_title="Programme conditionnel de test",
+                school_code="iit",
+                degree_level="licence",
+                degree_title="Licence",
+                duration_years=3,
+                eligibility_verdict="CONDITIONAL_REVIEW",
+                compatibility_score=79.0,
+                explanation="Pré-évaluation indicative avec revue requise.",
+                source_document="catalogue de test",
+            ),
+        ],
+    )
+
+    with patch(
+        "app.services.preinscription_service.evaluate_eligibility_and_compatibility",
+        new=AsyncMock(return_value=eligibility),
+    ) as evaluate:
+        response = client.post(
+            "/api/v1/documents/sync-transcript-profile",
+            headers={"Authorization": f"Bearer {stu_token}"},
+            json={
+                "extraction": _sample_bac_extraction_dict(),
+                "confirmed_by_student": True,
+            },
+        )
+        assert response.status_code == 200
+        prefill = response.json()["preinscription_prefill"]
+        assert prefill["eligibility_status"] == "ELIGIBLE"
+        assert len(prefill["top_eligible_programs"]) == 1
+        assert prefill["top_eligible_programs"][0]["program_code"] == "IIT-TEST-ELIGIBLE"
+        assert prefill["top_eligible_programs"][0]["compatibility_score"] == 84.5
+        evaluation_request = evaluate.await_args.args[1]
+        assert evaluation_request.candidate_id is None
+        assert evaluation_request.general_average == pytest.approx(11.51)
+        assert [grade.subject_name for grade in evaluation_request.subjects] == [
+            "Mathématiques",
+            "Sciences Physiques",
+            "Informatique",
+        ]
+        assert all(grade.entry_source == "VLM_CONFIRMED" for grade in evaluation_request.subjects)
+
+        fake_db.add(
+            DeclaredGrade(
+                candidate_id=cand_id,
+                diploma_stage="BAC",
+                subject_name="Note non confirmée",
+                grade_value=Decimal("20.00"),
+                grade_scale=Decimal("20.00"),
+                entry_source="CANDIDATE_FORM",
+                source_document_id=uuid4(),
+            )
+        )
+        get_response = client.get(
+            "/api/v1/preinscriptions/prefill",
+            headers={"Authorization": f"Bearer {stu_token}"},
+        )
+        assert get_response.status_code == 200
+        get_request = evaluate.await_args.args[1]
+        assert [grade.subject_name for grade in get_request.subjects] == [
+            "Mathématiques",
+            "Sciences Physiques",
+            "Informatique",
+        ]
 
 
 def test_sync_flags_low_confidence_fields_and_average_mismatch_for_confirmation(
@@ -412,6 +598,12 @@ def test_sync_flags_low_confidence_fields_and_average_mismatch_for_confirmation(
     math_grade = next(g for g in body["grades"] if g["subject_name"] == "Mathématiques")
     assert math_grade["needs_confirmation"] is True
     assert math_grade["entry_source"] == "CANDIDATE_FORM"
+    prefill_response = client.get(
+        "/api/v1/preinscriptions/prefill",
+        headers={"Authorization": f"Bearer {stu_token}"},
+    )
+    assert prefill_response.status_code == 409
+    assert prefill_response.json()["detail"]["error_code"] == "TRANSCRIPT_REVIEW_REQUIRED"
 
 
 def test_sync_is_idempotent_on_stage_reupload_and_supports_university_l3(
