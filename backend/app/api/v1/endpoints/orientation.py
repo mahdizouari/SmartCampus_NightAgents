@@ -14,8 +14,10 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import (
     STAFF_ROLE_ALIASES,
+    CurrentActor,
     decode_hs256_jwt,
     is_candidate_role,
+    require_roles,
 )
 from app.core.rate_limit import enforce_guest_chat_rate_limit
 from app.models.users import Candidate, CandidateProfile
@@ -24,9 +26,11 @@ from app.schemas.eligibility import (
     EligibilityEvaluationResponse,
 )
 from app.schemas.orientation import OrientationDossierResponse, OrientationDossierUpsert
+from app.schemas.orientation_report import StudentOrientationReportResponse
 from app.schemas.session import GuestSessionIssuedResponse
 from app.services import eligibility_service as svc
 from app.services import orientation_dossier_service as dossier_svc
+from app.services import orientation_report_service as report_svc
 from app.services.guest_session_service import validate_and_touch_guest_session
 
 router = APIRouter()
@@ -338,3 +342,30 @@ async def post_evaluate_eligibility(
             )
 
     return evaluation
+
+
+@router.get(
+    "/report/{candidate_id}",
+    response_model=StudentOrientationReportResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Generate student-facing orientation report with shortlist, rules & document checklist",
+)
+async def get_student_orientation_report_endpoint(
+    candidate_id: UUID,
+    actor: CurrentActor = Depends(
+        require_roles("student", "responsable", "rh", "direction", "admin")
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> StudentOrientationReportResponse:
+    """Return the candidate's structured orientation report (SA-80).
+
+    Access control:
+    - Authenticated candidates can access ONLY their own ``candidate_id`` (anti-IDOR).
+    - ``responsable`` actors are restricted fail-closed to their ``actor.school_scope``.
+    - ``admin``, ``rh``, and ``direction`` may inspect any existing candidate.
+    """
+    return await report_svc.generate_student_orientation_report(
+        db,
+        actor=actor,
+        candidate_id=candidate_id,
+    )

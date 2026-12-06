@@ -32,7 +32,7 @@ L'ensemble des URLs de l'API est piloté par variables d'environnement (`.env`) 
 * `/api/v1/knowledge/documents` : Gestion du corpus officiel RAG (`SA-49` / `SA-50` / `SA-56`), détection de changements `SHA-256`, versioning immuable, promotion/rollback et suivi des jobs `bge-m3` (`vector(1024)`), alimenté notamment par les 42 documents officiels `https://iit.tn/` (`backend/data/corpus/iit/` + `backend/scripts/sync_iit_corpus.py`).
 * `/api/v1/appointments` : Gestion déterministe des créneaux `core.slot` (`FREE -> HELD -> BOOKED`, `SELECT ... FOR UPDATE`) et des rendez-vous d'entretien `core.appointment` (`JARVIS 2.1_Scheduler` — `SA-83`), reports plafonnés à 2 avec escalade automatique `422 RESCHEDULE_LIMIT_EXCEEDED` vers `core.rh_ticket`, et libération de créneau sur annulation.
 * `/api/v1/preinscriptions` : Dépôt authentifié et suivi des préinscriptions (`1.6_Registrar`, SA-82), avec consentement INPDP, routage vers le schéma de l'école et événement outbox pour JARVIS.
-* `/api/v1/qcm` : Sessions QCM adaptatives interactives de 5 à 10 questions (`1.6_Registrar`, SA-87) tirées de la banque validée (`SA-86`) sans jamais exposer la clé de réponse côté client, persistance `<school>.qcm_results`, passage à `QCM_DONE` et événement outbox `"qcm_completed"`.
+* `/api/v1/qcm` : Sessions QCM adaptatives interactives de 5 à 10 questions (`1.6_Registrar`, `SA-87`) tirées de la banque validée (`SA-86`) sans jamais exposer la clé de réponse côté client, et évaluation déterministe avec bilan diagnostique HITL pour le Responsable NAU (`SA-88` : `POST /qcm/evaluate`, `GET /qcm/results/{id}/report`, `GET /qcm/candidates/{id}/report`), persistance `<school>.qcm_results`, passage à `QCM_DONE` et événement outbox `"qcm_completed"`.
 
 **Modules cibles complémentaires (Sprint 2 / Sprint 3) :**
 * `/api/v1/orientation` : Règles d'éligibilité (`1.3_Gatekeeper`) et `score_compatibilite()` (`1.5_Advisor`).
@@ -345,7 +345,7 @@ export type SourceCitation = Citation;
 
 ---
 
-### Module 3 : Dossier d'Orientation & Recommandation Académique (`/orientation` — SA-78 / SA-79)
+### Module 3 : Dossier d'Orientation, Recommandation & Rapport Académique (`/orientation` — SA-78 / SA-79 / SA-80)
 
 #### 3.1 Dossier de profilage candidat *(SA-78 — `backend/app/api/v1/endpoints/orientation.py`)*
 * **`POST /orientation/dossier` :** Crée ou met à jour le dossier d'orientation du visiteur ou du candidat authentifié.
@@ -457,7 +457,12 @@ export type SourceCitation = Citation;
 }
 ```
 
-#### 3.3 Routes de compatibilité héritées *(Contrat historique)*
+#### 3.3 `GET /orientation/report/{candidate_id}` *(Actif — SA-80)*
+* **Objectif :** Générer le rapport d'orientation étudiant consolidé combinant le profil académique (`CandidateProfile`), le comparatif notes déclarées vs relevé VLM (`1.4_Reader`), le top 2–3 des filières recommandées avec scores de compatibilité (`SA-79`), le détail des règles de prérequis vérifiées (`1.3_Gatekeeper`) et la checklist des pièces requises pour la préinscription (`ACADEMIC_PROFILE`, `RELEVE_BAC` / `RELEVE_UNIVERSITAIRE` confirmé, consentement `INPDP_CONSENT` `ADMISSION_FOLLOWUP`, et `DIPLOME_OU_EQUIVALENCE` pour les passerelles).
+* **Contrôle d'accès :** Authentification JWT requise (`401 Unauthorized` si anonyme). Un candidat (`student`/`candidate`) ne peut consulter que son propre `{candidate_id}` (`403 Forbidden` en anti-IDOR). Un `responsable` est cloisonné en mode fail-closed à son `actor.school_scope` (`403 Forbidden` sur une autre école ou un candidat non assigné). Le personnel autorisé reçoit `404 Not Found` sur un UUID inconnu.
+* **Gouvernance HITL :** Retourne uniquement un verdict d'éligibilité indicatif (`ELIGIBLE | CONDITIONAL_REVIEW | INELIGIBLE`) et `hitl_notice` rappelant que la décision finale (`ADMITTED | WAITLIST | REJECTED`) appartient exclusivement au `NAU Responsable` humain.
+
+#### 3.4 Routes de compatibilité héritées *(Contrat historique)*
 * Les routes distinctes `POST /orientation/check-eligibility` et `POST /orientation/recommend` initialement prévues dans le schéma v2 sont unifiées par **`POST /orientation/evaluate-eligibility`** (`SA-79`), qui expose simultanément `gatekeeper_results[]` (`1.3_Gatekeeper`) et `recommendations[]` (`1.5_Advisor`).
 
 ---
@@ -505,7 +510,11 @@ export type SourceCitation = Citation;
 * **`POST /qcm/sessions/start`** (`201 Created`) : Démarre une session QCM adaptative de `5` à `10` questions (`school_code`, `question_count`, `filiere` optionnelle) pour un candidat authentifié `PREINSCRIBED` depuis la banque validée `SA-86`, en stockant l'état actif dans Redis (`qcm:session:{session_id}`) et en **masquant strictement `correct_option` et `explanation`** dans toutes les réponses client (anti-triche).
 * **`GET /qcm/sessions/{session_id}`** (`200 OK`) : Retourne l'avancement, la difficulté adaptée courante (`easy | medium | hard`) et la question en cours (accès exclusif au candidat propriétaire ; `403 Forbidden` en cas d'accès croisé).
 * **`POST /qcm/sessions/{session_id}/answer`** (`200 OK`) : Enregistre une réponse progressive (`question_id`, `selected_option`), évalue la justesse côté serveur uniquement sans exposer la correction, adapte la difficulté de la question suivante (`easy <-> medium <-> hard`) et équilibre les catégories (`logical_reasoning`, `domain_prerequisites`, `academic_motivation`).
-* **`POST /qcm/sessions/{session_id}/submit`** (`200 OK`) : Finalise la session (après réponses progressives ou soumission groupée), persiste atomiquement `<school>.qcm_results`, fait passer `core.candidate`, `core.preinscription` et `<school>.dossiers` à `QCM_DONE`, écrit l'audit sans PII et insère l'événement `core.outbox` `"qcm_completed"` pour JARVIS (avec point d'extension pour l'évaluation `SA-88` — aucune décision d'admission automatisée).
+* **`POST /qcm/sessions/{session_id}/submit`** (`200 OK`) : Finalise la session (après réponses progressives ou soumission groupée), persiste atomiquement `<school>.qcm_results`, fait passer `core.candidate`, `core.preinscription` et `<school>.dossiers` à `QCM_DONE`, écrit l'audit sans PII et insère l'événement `core.outbox` `"qcm_completed"` pour JARVIS (avec synthèse d'évaluation `SA-88` sans jamais exposer la clé de réponse ni émettre de décision d'admission).
+
+#### 4.4 Évaluation Automatisée QCM & Bilan Entretien Responsable NAU (`1.6_Registrar` — SA-88)
+* **`POST /qcm/evaluate`** (`200 OK`, rôle `student`) : Corrige de façon déterministe les réponses soumises contre le corrigé officiel `SA-86` (`0` erreur de clé), calcule le score global (`0–100`), les sous-scores par catégorie (`logical_reasoning`, `domain_prerequisites`, `academic_motivation`) et par difficulté (`easy`, `medium`, `hard`), génère un diagnostic qualitatif (`strengths`, `areas_to_probe_in_interview`, `summary_text`), persiste `<school>.qcm_results` et `core.candidate_profile.facts["qcm_evaluation"]`, fait transiter le statut vers `QCM_DONE`, trace `qcm.evaluated` dans `core.audit_log` (sans PII) et émet l'événement outbox `"qcm_completed"` pour JARVIS. **Conformité HITL stricte** : `is_admission_decision = false`, `admission_decision = null`, aucune décision `ADMITTED | WAITLIST | REJECTED` générée.
+* **`GET /qcm/results/{qcm_result_id}/report?school_code=iit|isb|isa`** & **`GET /qcm/candidates/{candidate_id}/report?school_code=iit|isb|isa`** (`200 OK`, rôles `responsable`, `admin`, `direction`) : Retourne le bilan structuré de préparation à l'entretien pour le **Responsable NAU** humain sous cloisonnement fail-closed `actor.school_scope` (`403 SCHOOL_SCOPE_FORBIDDEN` si périmètre différent ou absent).
 
 ---
 
@@ -526,11 +535,18 @@ export type SourceCitation = Citation;
 
 ---
 
-### Module 7 : Portail `Responsable` & Décision HITL Exclusive (`/responsable`)
+### Module 7 : Portail `Responsable`, Fiche Synthétique 1-Page & Décision HITL Exclusive (`/responsable`)
 
-* **`POST /responsable/slots` :** Publication des créneaux d'entretien par le `Responsable` (`school_scope` `iit | isb | isa`).
-* **`GET /responsable/dossiers` & `GET /responsable/dossiers/{id}` *(alias candidat : `GET /responsable/candidates/{id}/brief`)* :** Consultation des dossiers de l'école du `Responsable`, du score QCM, des alertes VLM et du brief d'entretien d'1 page.
-* **`POST /responsable/dossiers/{id}/decision` & `POST /responsable/candidates/{id}/decision` *(HITL Exclusif)* :**
+* **`GET /responsable/dossiers` *(Actif — SA-80)* :** Liste en direct depuis PostgreSQL les dossiers candidats (retourne un tableau JSON `ResponsableDossierItem[]` directement compatible avec `CandidateDossier[]` dans `frontend/src/services/responsable-service.ts`, incluant `id`, `candidateNumber`, `fullName`, `targetSchool`, `targetTrack`, `status`, `declaredOrientationScore`, `releveOcrConfidence`, `qcmScore` sur `/10`, `interviewSlot`, `briefSummary`, `humanDecision`, `submittedAt`). Filtres optionnels `?school=IIT|ISB|ISA|ALL` et `?status=...`. Cloisonnement strict fail-closed par `actor.school_scope` pour `responsable` (`403 Forbidden` si ciblage hors périmètre ou `school_scope` manquant ; `401` si anonyme ; `403` pour un compte `student`).
+* **`GET /responsable/dossiers/{candidate_id}` *(Actif — SA-80)* :** Retourne la fiche résumée d'un dossier (résolution par `candidate_id` ou `<school>.dossiers.id`) sous le même verrou RBAC et `school_scope`.
+* **`GET /responsable/dossiers/{candidate_id}/brief` & alias `GET /responsable/candidates/{candidate_id}/brief` *(Actif — SA-80)* :** Génère la **Fiche Synthétique 1-Page (`CandidateExecutiveBriefResponse`)** agrégeant :
+  * statut de vérification VLM (`1.4_Reader` : confiance globale/minimale, champs `< 0.85`, écarts `MISMATCH_RH`) et tableau comparatif notes déclarées vs extraites ;
+  * verdict d'éligibilité indicatif (`1.3_Gatekeeper`) et top 2–3 des filières recommandées avec scores de compatibilité (`1.5_Advisor` / `SA-79`) ;
+  * synthèse des résultats QCM (`<school>.qcm_results`, score `%` et `/10`, ventilation par catégorie `SA-87` / `SA-88`) ;
+  * créneau d'entretien planifié (`core.appointment` / `core.slot`), drapeaux objectifs d'aide à la décision (`decision_support_flags`), pistes de questions d'entretien (`interview_talking_points`), synthèse Markdown 1-page (`executive_summary_markdown`) et lecture seule d'une éventuelle décision humaine existante (`existing_human_decision`).
+  * Persiste/actualise automatiquement `<school>.briefs` lorsqu'un dossier soumis existe (`?persist=true` par défaut) sans jamais écrire dans `<school>.decisions` ni modifier `core.candidate.status` vers `ADMITTED | WAITLIST | REJECTED` (**HITL strict**).
+* **`POST /responsable/slots` *(Contrat Sprint 3)* :** Publication des créneaux d'entretien par le `Responsable` (`school_scope` `iit | isb | isa`).
+* **`POST /responsable/dossiers/{id}/decision` & `POST /responsable/candidates/{id}/decision` *(HITL Exclusif — Contrat Sprint 3)* :**
   * **Note d'alignement Frontend <-> Backend :** Le service frontend (`frontend/src/services/responsable-service.ts`) cible la ressource dossier `/responsable/dossiers/{dossierId}/decision` tandis que les diagrammes de gouvernance référencent également `/responsable/candidates/{candidateId}/decision`. Lors de l'implémentation backend Sprint 3, le routeur `/responsable` exposera les deux routes (résolvant de façon équivalente le dossier actif de l'école du `Responsable`) sous le même verrou RBAC + RLS strict : **seul `role == "responsable"` avec `school_scope` correspondant à l'école du dossier peut signer `ADMITTED`, `WAITLIST` ou `REJECTED`** (tout agent IA ou autre rôle reçoit `403 Forbidden`).
 
 ---
