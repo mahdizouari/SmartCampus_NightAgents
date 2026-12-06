@@ -287,7 +287,11 @@ def _resolve_verification_status(
     confirmed_by_student: bool,
 ) -> DocumentVerificationStatus:
     """Determine core.document.verification_status while preserving HITL & mismatch guards."""
-    if extraction.discrepancy_detected or extraction.verification_status == "MISMATCH_RH":
+    if (
+        extraction.discrepancy_detected
+        or extraction.verification_status == "MISMATCH_RH"
+        or bool(extraction.ects_validation and extraction.ects_validation.discrepancy_detected)
+    ):
         return "MISMATCH_RH"
     if confirmed_by_student and not low_confidence_flags:
         return "CONFIRMED_BY_STUDENT"

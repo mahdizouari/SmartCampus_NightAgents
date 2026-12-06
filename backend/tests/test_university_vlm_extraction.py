@@ -780,3 +780,116 @@ async def test_field_level_accuracy_evaluator_on_bac_and_isims_l3_fixtures(
     assert report_bad.pii_leak_detected is True
     assert any("general_average" in m for m in report_bad.mismatches)
     assert any("inpdp_pii_leak" in m for m in report_bad.mismatches)
+
+
+def test_semester_credits_overflow_does_not_raise_validation_error() -> None:
+    """Derived per-semester UE credits > 60 must degrade to None/MISMATCH_RH, never HTTP 500."""
+    from app.services.vlm_transcript_service import _assemble_validated_result
+
+    raw = {
+        "document_type": "RELEVE_UNIVERSITAIRE",
+        "diploma_stage": "L2",
+        "program_title": "Licence Informatique",
+        "session_year": "2024-2025",
+        "general_average": 14.0,
+        "credits_acquired": 60,
+        "credits_total": 60,
+        "subjects": [
+            {
+                "name": "UE1 — Algorithmique",
+                "semester": "S3",
+                "grade": 14.0,
+                "coefficient": 3.0,
+                "credits_acquired": 35.0,
+                "credits_possible": 35.0,
+                "confidence": 0.95,
+            },
+            {
+                "name": "UE2 — Systèmes",
+                "semester": "S3",
+                "grade": 14.0,
+                "coefficient": 3.0,
+                "credits_acquired": 35.0,  # sum = 70 > 60
+                "credits_possible": 35.0,
+                "confidence": 0.95,
+            },
+        ],
+        "field_confidences": {
+            "diploma_stage": 0.95,
+            "program_title": 0.95,
+            "session_year": 0.95,
+            "general_average": 0.95,
+            "credits_acquired": 0.95,
+        },
+    }
+    res = _assemble_validated_result(
+        raw,
+        file_name="univ.pdf",
+        content_type="application/pdf",
+        file_size_bytes=1234,
+        extraction_source="vlm_live",
+        model_used="test",
+        latency_ms=1,
+    )
+    assert len(res.semester_averages) == 1
+    assert res.semester_averages[0].credits_acquired is None
+    assert res.semester_averages[0].credits_possible is None
+
+
+def test_university_option_ue_uses_standard_weighted_average() -> None:
+    """University 'UE Optionnelle' must count with full grade*coeff, not Bac >10 bonus."""
+    from app.services.vlm_transcript_service import _assemble_validated_result
+
+    raw = {
+        "document_type": "RELEVE_UNIVERSITAIRE",
+        "diploma_stage": "L3",
+        "program_title": "Licence Informatique",
+        "session_year": "2024-2025",
+        "general_average": 14.0,  # (16*2 + 12*2) / 4 = 14.0
+        "credits_acquired": 60,
+        "credits_total": 60,
+        "subjects": [
+            {
+                "name": "UE Fondamentale — IA",
+                "semester": "S5",
+                "grade": 16.0,
+                "coefficient": 2.0,
+                "confidence": 0.98,
+            },
+            {
+                "name": "UE Optionnelle — Cloud Computing",
+                "semester": "S5",
+                "grade": 12.0,
+                "coefficient": 2.0,
+                "is_optional": True,
+                "confidence": 0.98,
+            },
+        ],
+        "field_confidences": {
+            "diploma_stage": 0.98,
+            "program_title": 0.98,
+            "session_year": 0.98,
+            "general_average": 0.98,
+            "credits_acquired": 0.98,
+        },
+    }
+    res = _assemble_validated_result(
+        raw,
+        file_name="univ.pdf",
+        content_type="application/pdf",
+        file_size_bytes=1234,
+        extraction_source="vlm_live",
+        model_used="test",
+        latency_ms=1,
+    )
+    assert res.calculated_average == pytest.approx(14.0)
+    assert res.discrepancy_detected is False
+    assert all(s.is_optional is False for s in res.subjects)
+
+
+def test_normalize_diploma_stage_l1_dut() -> None:
+    """L1 DUT context returns ('L1', 'DUT') rather than ('L1', 'LICENCE')."""
+    from app.services.vlm_transcript_service import normalize_diploma_stage
+
+    stage, cat = normalize_diploma_stage("Première année", program_title="DUT Informatique")
+    assert (stage, cat) == ("L1", "DUT")

@@ -852,7 +852,11 @@ def normalize_diploma_stage(
         if re.search(r"\bl1\b", primary) or any(
             t in primary for t in ("premiere", "1ere", "1re annee", "licence 1", "bac+1")
         ):
-            return "L1", "LICENCE"
+            is_dut_ctx = bool(
+                re.search(r"\bdut\b", combined)
+                or "diplome universitaire de technologie" in combined
+            )
+            return "L1", ("DUT" if is_dut_ctx else "LICENCE")
 
     is_prepa = bool(
         re.search(r"\b(?:prepa(?:[_\s]?[12])?|ipei[a-z]*|(?:mp|pc|pt|bg)[12])\b", combined)
@@ -1156,12 +1160,18 @@ def _compute_semester_averages(
             continue
         cr_acq_list = [s.credits_acquired for s in sem_subjects if s.credits_acquired is not None]
         cr_pos_list = [s.credits_possible for s in sem_subjects if s.credits_possible is not None]
+        cr_acq_sum = round(sum(cr_acq_list), 2) if cr_acq_list else None
+        cr_pos_sum = round(sum(cr_pos_list), 2) if cr_pos_list else None
         derived.append(
             SemesterAverageSummary(
                 semester=sem_code,
                 average=sem_avg,
-                credits_acquired=round(sum(cr_acq_list), 2) if cr_acq_list else None,
-                credits_possible=round(sum(cr_pos_list), 2) if cr_pos_list else None,
+                credits_acquired=(
+                    cr_acq_sum if (cr_acq_sum is not None and cr_acq_sum <= 60.0) else None
+                ),
+                credits_possible=(
+                    cr_pos_sum if (cr_pos_sum is not None and cr_pos_sum <= 60.0) else None
+                ),
             )
         )
     return derived
@@ -1507,7 +1517,7 @@ def _parse_tunisian_university_pdf_text(
                 "credits_acquired": round(cr_acquired, 2) if cr_acquired is not None else None,
                 "credits_possible": round(cr_possible, 2) if cr_possible is not None else None,
                 "session_used": session_used,
-                "is_optional": "option" in folded_name,
+                "is_optional": False,
                 "confidence": 0.96,
             }
         )
@@ -1739,7 +1749,8 @@ def _assemble_validated_result(
                     if provided_coeff is not None and str(provided_coeff).strip() != ""
                     else 1.0
                 )
-                is_opt = bool(row.get("is_optional")) or "option" in _ascii_fold(canonical_name)
+                # University LMD "UE Optionnelle" counts with full grade * coeff (never Bac bonus)
+                is_opt = False
             else:
                 canonical_name, coeff_val, is_opt = resolve_tunisian_subject_and_coefficient(
                     raw_name,
