@@ -1959,7 +1959,21 @@ class VisionSupervisor:
                         and journey_res.profile.average is None
                         and not journey_res.profile.bac_section
                     )
-                    if is_factual_policy_q or can_call_live_llm:
+                    if is_factual_policy_q:
+                        gen = await self._generate_reply_with_provider(
+                            sub_agent=resolved_sub,
+                            state=state,
+                            config=config,
+                        )
+                        return {
+                            "nodes_visited": visited,
+                            "active_sub_agent": resolved_sub,
+                            "candidate_status": state.get("candidate_status", "ANONYMOUS"),
+                            "declared_facts": facts_now,
+                            **gen,
+                        }
+
+                    if can_call_live_llm:
                         gen = await self._generate_reply_with_provider(
                             sub_agent=resolved_sub,
                             state={
@@ -2179,9 +2193,26 @@ class VisionSupervisor:
         if is_authenticated and candidate_id and db is not None:
             try:
                 cand_uuid = UUID(str(candidate_id))
+                has_journey_facts = bool(declared_facts_state.get("orientation_journey"))
                 cand_profile = await db.get(CandidateProfile, cand_uuid)
+                cand_row = (
+                    await db.get(Candidate, cand_uuid)
+                    if (has_journey_facts or cand_profile is None)
+                    else None
+                )
                 now = datetime.now(UTC)
                 db_mutated = False
+                if (
+                    cand_profile is None
+                    and has_journey_facts
+                    and isinstance(cand_row, Candidate)
+                ):
+                    cand_profile = CandidateProfile(
+                        candidate_id=cand_uuid,
+                        facts={},
+                        summary="",
+                    )
+                    db.add(cand_profile)
                 if cand_profile:
                     cand_profile.summary = rolling_summary[:1200]
                     if declared_facts_state and isinstance(
@@ -2204,8 +2235,7 @@ class VisionSupervisor:
                         )
                     cand_profile.updated_at = now
                     db_mutated = True
-                if declared_facts_state.get("orientation_journey"):
-                    cand_row = await db.get(Candidate, cand_uuid)
+                if has_journey_facts:
                     if (
                         isinstance(cand_row, Candidate)
                         and cand_row.status not in _POST_ORIENTATION_STATUSES

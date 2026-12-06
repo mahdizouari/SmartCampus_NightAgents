@@ -579,3 +579,97 @@ def test_http_chat_message_multiturn_anonymous_orientation_give_or_keep() -> Non
             assert len(b2["citations"]) >= 2
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_factual_policy_query_does_not_mutate_orientation_journey_state() -> None:
+    """Pure factual academic policy queries must not inject awaiting_slot / orientation_journey."""
+    fake_redis = _InMemoryRedis()
+    fake_db = InMemoryJourneySession()
+    sid = f"policy-anon-{uuid.uuid4().hex[:8]}"
+    supervisor = VisionSupervisor()
+
+    with (
+        patch(
+            "app.services.llm_service.HotConversationService",
+            lambda redis_client=None, **kw: HotConversationService(
+                redis_client=fake_redis, **kw  # type: ignore[arg-type]
+            ),
+        ),
+        patch(
+            "app.services.llm_service.GuestSessionService",
+            lambda redis_client=None, **kw: GuestSessionService(
+                redis_client=fake_redis, **kw  # type: ignore[arg-type]
+            ),
+        ),
+    ):
+        res = await supervisor.run_turn(
+            VisionTurnInput(
+                session_id=sid,
+                payload=ChatMessageRequest(
+                    message="Quelle est la moyenne minimale exigée pour la passerelle Bac+3 ?"
+                ),
+            ),
+            db=fake_db,  # type: ignore[arg-type]
+            redis_client=fake_redis,  # type: ignore[arg-type]
+        )
+
+    assert res.response.actionPrompt is None
+    guest_state = await GuestSessionService(redis_client=fake_redis).get_session(sid)  # type: ignore[arg-type]
+    if guest_state:
+        assert not (guest_state.get("declared_facts") or {}).get("orientation_journey")
+
+
+@pytest.mark.asyncio
+async def test_vision_supervisor_lazily_creates_missing_candidate_profile() -> None:
+    """_node_persist_memory creates CandidateProfile if an authenticated Candidate lacks one."""
+    fake_redis = _InMemoryRedis()
+    cand_id = uuid.uuid4()
+    cand = Candidate(
+        id=cand_id,
+        candidate_number="NAU-2026-LAZY",
+        email="lazy.profile@test.tn",
+        status="AUTHENTICATED",
+        school_target=None,
+        owner="JARVIS",
+    )
+    fake_db = InMemoryJourneySession(candidates=[cand], profiles=[])
+    assert fake_db.profiles == []
+    supervisor = VisionSupervisor()
+
+    with (
+        patch(
+            "app.services.llm_service.HotConversationService",
+            lambda redis_client=None, **kw: HotConversationService(
+                redis_client=fake_redis, **kw  # type: ignore[arg-type]
+            ),
+        ),
+        patch(
+            "app.services.llm_service.GuestSessionService",
+            lambda redis_client=None, **kw: GuestSessionService(
+                redis_client=fake_redis, **kw  # type: ignore[arg-type]
+            ),
+        ),
+    ):
+        res = await supervisor.run_turn(
+            VisionTurnInput(
+                session_id=f"auth-{cand_id}",
+                payload=ChatMessageRequest(
+                    message="Je veux m'orienter, j'ai une Licence Informatique."
+                ),
+                is_authenticated=True,
+                actor_role="student",
+                candidate_id=str(cand_id),
+                candidate_status="AUTHENTICATED",
+            ),
+            db=fake_db,  # type: ignore[arg-type]
+            redis_client=fake_redis,  # type: ignore[arg-type]
+        )
+
+    assert res.response.candidate_status == "PROFILING"
+    assert cand.status == "PROFILING"
+    assert len(fake_db.profiles) == 1
+    created_profile = fake_db.profiles[0]
+    assert created_profile.candidate_id == cand_id
+    assert created_profile.current_education_level == "BAC+3"
+    assert created_profile.facts.get("orientation_journey", {}).get("stage") == "PROFILING"
