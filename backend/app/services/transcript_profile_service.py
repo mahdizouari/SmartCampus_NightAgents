@@ -517,6 +517,15 @@ async def sync_transcript_to_profile(
     )
     db.add(audit)
 
+    preinscription_prefill = None
+    if (
+        is_candidate_role(actor.role)
+        and verification_status in {"CONFIRMED_BY_STUDENT", "VERIFIED"}
+    ):
+        from app.services.preinscription_service import get_candidate_preinscription_prefill
+
+        preinscription_prefill = await get_candidate_preinscription_prefill(db, actor=actor)
+
     await db.commit()
 
     warnings = list(extraction.warnings)
@@ -558,6 +567,7 @@ async def sync_transcript_to_profile(
         needs_manual_review=needs_manual_review,
         low_confidence_flags=low_confidence_flags,
         warnings=warnings,
+        preinscription_prefill=preinscription_prefill,
         synced_at=now,
     )
 

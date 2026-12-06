@@ -221,7 +221,7 @@ def _build_academic_profile_snapshot(
     transcript_doc: CandidateDocument | None,
 ) -> AcademicProfileSnapshot:
     facts = dict(profile.facts) if (profile and isinstance(profile.facts, dict)) else {}
-    interests = elig_svc._extract_interests_from_facts(facts)
+    interests = elig_svc.extract_interests_from_profile_facts(facts)
 
     extracted_avg: float | None = None
     if transcript_doc and isinstance(transcript_doc.ocr_json, dict):

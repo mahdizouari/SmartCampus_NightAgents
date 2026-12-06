@@ -87,6 +87,64 @@ export interface ExtractedGradeItem {
   needs_confirmation: boolean;
 }
 
+export interface PreinscriptionPrefillGrade {
+  diploma_stage: string;
+  subject_name: string;
+  grade_value: number;
+  grade_scale: number;
+  coefficient?: number | null;
+  entry_source: 'VLM_CONFIRMED' | 'RH_CORRECTED';
+  confidence_score?: number | null;
+}
+
+export interface EligibilityScoreBreakdown {
+  criterion:
+    | 'subject_alignment'
+    | 'general_average'
+    | 'domain_interests'
+    | 'eligibility_alignment';
+  weight: number;
+  raw_score: number;
+  weighted_points: number;
+  detail: string;
+}
+
+export interface EligibilitySubjectMatch {
+  subject_name: string;
+  normalized_subject: string;
+  grade_out_of_20: number;
+  effective_weight: number;
+  relevant_to_program: boolean;
+}
+
+export interface PreinscriptionEligibleProgram {
+  rank: number;
+  program_id: string;
+  program_code: string;
+  program_title: string;
+  school_code: SchoolCodeLower;
+  degree_level: string;
+  degree_title: string;
+  duration_years: number;
+  eligibility_verdict: 'ELIGIBLE' | 'CONDITIONAL_REVIEW' | 'INELIGIBLE';
+  compatibility_score: number;
+  score_breakdown: EligibilityScoreBreakdown[];
+  subject_matches: EligibilitySubjectMatch[];
+  explanation: string;
+  source_document: string;
+}
+
+export interface PreinscriptionPrefill {
+  candidate_id: string;
+  bac_section?: string | null;
+  diploma_stage?: string | null;
+  general_average?: number | null;
+  key_subject_grades: PreinscriptionPrefillGrade[];
+  top_eligible_programs: PreinscriptionEligibleProgram[];
+  eligibility_status: 'ELIGIBLE' | 'CONDITIONAL_REVIEW' | 'INELIGIBLE';
+  verification_status: 'CONFIRMED_BY_STUDENT' | 'VERIFIED';
+}
+
 export interface TranscriptSyncSummary {
   document_id: string;
   document_type: 'RELEVE_BAC' | 'RELEVE_UNIVERSITAIRE';
@@ -102,6 +160,7 @@ export interface TranscriptSyncSummary {
   discrepancy_detected: boolean;
   needs_manual_review: boolean;
   warnings: string[];
+  preinscription_prefill?: PreinscriptionPrefill | null;
 }
 
 /**

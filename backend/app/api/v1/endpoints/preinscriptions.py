@@ -8,11 +8,25 @@ from app.core.deps import CurrentActor, require_roles
 from app.schemas.preinscription import (
     PreinscriptionCreateRequest,
     PreinscriptionListResponse,
+    PreinscriptionPrefillResponse,
     PreinscriptionResponse,
 )
 from app.services import preinscription_service as svc
 
 router = APIRouter()
+
+
+@router.get(
+    "/prefill",
+    response_model=PreinscriptionPrefillResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Prefill authenticated candidate pre-inscription from confirmed transcript",
+)
+async def get_preinscription_prefill(
+    actor: CurrentActor = Depends(require_roles("student")),
+    db: AsyncSession = Depends(get_db),
+) -> PreinscriptionPrefillResponse:
+    return await svc.get_candidate_preinscription_prefill(db, actor=actor)
 
 
 @router.post(

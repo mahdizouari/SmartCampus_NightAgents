@@ -1594,7 +1594,7 @@ def score_compatibilite(
 # ---------------------------------------------------------------------------
 
 
-def _extract_interests_from_facts(facts: dict[str, object]) -> list[str]:
+def extract_interests_from_profile_facts(facts: dict[str, object]) -> list[str]:
     """Extract declared interests from CandidateProfile.facts (plural lists & singular strings)."""
     extracted: list[str] = []
     for key in ("interests", "interets", "interest", "interet"):
@@ -1650,7 +1650,7 @@ async def _hydrate_from_candidate_db(
         if general_avg is None and profile.declared_overall_avg is not None:
             general_avg = float(profile.declared_overall_avg)
         if not interests:
-            interests = _extract_interests_from_facts(facts)
+            interests = extract_interests_from_profile_facts(facts)
 
     merged_subjects = list(payload.subjects)
     if not merged_subjects and db_grades:

@@ -22,12 +22,20 @@ from app.models.users import (
     CandidateDocument,
     CandidateProfile,
     Consent,
+    DeclaredGrade,
 )
 from app.schemas.agent import assert_vision_status_transition_allowed
+from app.schemas.eligibility import EligibilityEvaluationRequest, SubjectGradeInput
 from app.schemas.preinscription import (
     PreinscriptionCreateRequest,
     PreinscriptionListResponse,
+    PreinscriptionPrefillGrade,
+    PreinscriptionPrefillResponse,
     PreinscriptionResponse,
+)
+from app.services.eligibility_service import (
+    evaluate_eligibility_and_compatibility,
+    extract_interests_from_profile_facts,
 )
 from app.services.vision_supervisor import (
     build_outbox_handoff_spec,
@@ -362,3 +370,139 @@ async def list_candidate_preinscriptions(
         )
 
     return PreinscriptionListResponse(total=len(items), items=items)
+
+
+async def get_candidate_preinscription_prefill(
+    db: AsyncSession,
+    *,
+    actor: CurrentActor,
+) -> PreinscriptionPrefillResponse:
+    """Build pre-inscription fields and eligibility only from the latest confirmed transcript."""
+    candidate = await _load_owned_candidate(db, actor)
+    document_result = await db.execute(
+        select(CandidateDocument)
+        .where(
+            CandidateDocument.candidate_id == candidate.id,
+            CandidateDocument.type.in_(("RELEVE_BAC", "RELEVE_UNIVERSITAIRE")),
+        )
+        .order_by(CandidateDocument.uploaded_at.desc(), CandidateDocument.id.desc())
+        .limit(1)
+    )
+    document = document_result.scalar_one_or_none()
+    if document is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error_code": "CONFIRMED_TRANSCRIPT_REQUIRED",
+                "message": "A transcript must be uploaded and confirmed before prefill.",
+            },
+        )
+    if document.verification_status not in {"CONFIRMED_BY_STUDENT", "VERIFIED"}:
+        error_code = (
+            "TRANSCRIPT_REVIEW_REQUIRED"
+            if document.verification_status == "MISMATCH_RH"
+            else "TRANSCRIPT_CONFIRMATION_REQUIRED"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error_code": error_code,
+                "message": "The latest transcript must be confirmed before eligibility scoring.",
+            },
+        )
+
+    profile_result = await db.execute(
+        select(CandidateProfile).where(CandidateProfile.candidate_id == candidate.id)
+    )
+    profile = profile_result.scalar_one_or_none()
+    extraction = document.ocr_json if isinstance(document.ocr_json, dict) else {}
+    profile_facts = profile.facts if profile and isinstance(profile.facts, dict) else {}
+    profile_extraction = profile_facts.get("transcript_extraction")
+    profile_matches_document = (
+        isinstance(profile_extraction, dict)
+        and profile_extraction.get("last_document_id") == str(document.id)
+    )
+
+    diploma_stage = extraction.get("diploma_stage")
+    if not diploma_stage and profile_matches_document and profile is not None:
+        diploma_stage = profile.current_education_level
+    bac_section = extraction.get("bac_section") if document.type == "RELEVE_BAC" else None
+    specialty = extraction.get("program_title") if document.type == "RELEVE_UNIVERSITAIRE" else None
+    if not specialty:
+        specialty = bac_section
+    if not specialty and profile_matches_document and profile is not None:
+        specialty = profile.current_specialty
+
+    general_average = extraction.get("general_average")
+    if general_average is None:
+        general_average = extraction.get("calculated_average")
+    if (
+        general_average is None
+        and profile_matches_document
+        and profile is not None
+        and profile.declared_overall_avg is not None
+    ):
+        general_average = float(profile.declared_overall_avg)
+
+    grades_result = await db.execute(
+        select(DeclaredGrade)
+        .where(
+            DeclaredGrade.candidate_id == candidate.id,
+            DeclaredGrade.source_document_id == document.id,
+            DeclaredGrade.entry_source.in_(("VLM_CONFIRMED", "RH_CORRECTED")),
+        )
+        .order_by(DeclaredGrade.subject_name.asc())
+    )
+    grade_rows = list(grades_result.scalars().all())
+    prefill_grades = [
+        PreinscriptionPrefillGrade(
+            diploma_stage=grade.diploma_stage,
+            subject_name=grade.subject_name,
+            grade_value=float(grade.grade_value),
+            grade_scale=float(grade.grade_scale),
+            coefficient=float(grade.coefficient) if grade.coefficient is not None else None,
+            entry_source=grade.entry_source,
+            confidence_score=(
+                float(grade.confidence_score)
+                if grade.confidence_score is not None
+                else None
+            ),
+        )
+        for grade in grade_rows
+    ]
+
+    evaluation_request = EligibilityEvaluationRequest(
+        current_diploma_level=diploma_stage,
+        bac_section=bac_section,
+        diploma_specialty=specialty,
+        general_average=general_average,
+        subjects=[
+            SubjectGradeInput(
+                subject_name=grade.subject_name,
+                grade=grade.grade_value,
+                grade_scale=grade.grade_scale,
+                coefficient=grade.coefficient,
+                entry_source=grade.entry_source,
+            )
+            for grade in prefill_grades
+        ],
+        interests=extract_interests_from_profile_facts(profile_facts),
+        school_scope="all",
+        top_n=10,
+    )
+    eligibility = await evaluate_eligibility_and_compatibility(db, evaluation_request)
+
+    return PreinscriptionPrefillResponse(
+        candidate_id=candidate.id,
+        bac_section=bac_section,
+        diploma_stage=diploma_stage,
+        general_average=general_average,
+        key_subject_grades=prefill_grades,
+        top_eligible_programs=[
+            recommendation
+            for recommendation in eligibility.recommendations
+            if recommendation.eligibility_verdict == "ELIGIBLE"
+        ],
+        eligibility_status=eligibility.overall_status,
+        verification_status=document.verification_status,
+    )
