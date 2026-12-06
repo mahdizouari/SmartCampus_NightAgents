@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import unicodedata
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
@@ -11,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.deps import CurrentActor, is_candidate_role
 from app.models.base import SCHOOL_CODES
 from app.models.catalog import Program, School
@@ -27,6 +30,8 @@ from app.models.users import (
 from app.schemas.agent import assert_vision_status_transition_allowed
 from app.schemas.eligibility import EligibilityEvaluationRequest, SubjectGradeInput
 from app.schemas.preinscription import (
+    CoherenceCheckReport,
+    CoherenceCheckRequest,
     PreinscriptionCreateRequest,
     PreinscriptionListResponse,
     PreinscriptionPrefillGrade,
@@ -210,21 +215,51 @@ async def submit_preinscription(
             },
         )
 
+    has_declared_fields = any(
+        val is not None
+        for val in (
+            payload.declared_average,
+            payload.declared_bac_section,
+            payload.declared_diploma_stage,
+            payload.declared_session_year,
+        )
+    )
+    coherence_report: CoherenceCheckReport | None = None
+    if has_declared_fields:
+        coherence_report = await validate_transcript_vs_preinscription(
+            candidate.id,
+            {
+                "declared_average": payload.declared_average,
+                "declared_bac_section": payload.declared_bac_section,
+                "declared_diploma_stage": payload.declared_diploma_stage,
+                "declared_session_year": payload.declared_session_year,
+            },
+            db,
+            document=document,
+            profile=profile,
+            actor_id=str(candidate.account_id),
+            persist=True,
+        )
+
+    confirmed_profile_payload: dict[str, Any] = {
+        "current_education_level": profile.current_education_level,
+        "current_specialty": profile.current_specialty,
+        "declared_overall_avg": (
+            str(profile.declared_overall_avg)
+            if profile.declared_overall_avg is not None
+            else None
+        ),
+    }
+    if coherence_report is not None:
+        confirmed_profile_payload["coherence_report"] = coherence_report.model_dump(mode="json")
+
     dossier_model = SCHOOL_MODELS[payload.school_code].dossier
     dossier = dossier_model(
         dossier_number=f"{payload.school_code.upper()}-{uuid4().hex[:16].upper()}",
         candidate_id=candidate.id,
         program_id=program.id,
         document_id=document.id,
-        confirmed_profile={
-            "current_education_level": profile.current_education_level,
-            "current_specialty": profile.current_specialty,
-            "declared_overall_avg": (
-                str(profile.declared_overall_avg)
-                if profile.declared_overall_avg is not None
-                else None
-            ),
-        },
+        confirmed_profile=confirmed_profile_payload,
         status="PREINSCRIBED",
     )
     now = datetime.now(UTC)
@@ -283,6 +318,7 @@ async def submit_preinscription(
             dossier_id=dossier.id,
             status="PREINSCRIBED",
             submitted_at=now,
+            coherence_report=coherence_report,
         )
         await db.commit()
         return response
@@ -506,3 +542,219 @@ async def get_candidate_preinscription_prefill(
         eligibility_status=eligibility.overall_status,
         verification_status=document.verification_status,
     )
+
+
+def _normalize_compare_token(value: str | None) -> str:
+    if not value:
+        return ""
+    folded = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
+    return " ".join(folded.lower().strip().split())
+
+
+async def validate_transcript_vs_preinscription(
+    candidate_id: UUID,
+    declared_payload: CoherenceCheckRequest | dict[str, Any] | None,
+    db: AsyncSession,
+    *,
+    document: CandidateDocument | None = None,
+    profile: CandidateProfile | None = None,
+    actor_id: str | None = None,
+    persist: bool = True,
+) -> CoherenceCheckReport:
+    """Compare declared pre-inscription fields against VLM-extracted transcript data (Bonus-S2-3).
+
+    Never auto-rejects the candidate (HITL): flags discrepancies (> 0.25 on average or section /
+    stage / session mismatch) as ``MISMATCH_RH`` for human NAU Responsable / RH review.
+    """
+    payload_dict = (
+        declared_payload.model_dump()
+        if isinstance(declared_payload, CoherenceCheckRequest)
+        else dict(declared_payload or {})
+    )
+
+    if document is None:
+        doc_res = await db.execute(
+            select(CandidateDocument)
+            .where(
+                CandidateDocument.candidate_id == candidate_id,
+                CandidateDocument.type.in_(("RELEVE_BAC", "RELEVE_UNIVERSITAIRE")),
+            )
+            .order_by(CandidateDocument.uploaded_at.desc(), CandidateDocument.id.desc())
+            .limit(1)
+        )
+        document = doc_res.scalar_one_or_none()
+
+    if profile is None:
+        profile = await db.get(CandidateProfile, candidate_id)
+
+    if document is None:
+        return CoherenceCheckReport(
+            candidate_id=candidate_id,
+            document_id=None,
+            requires_rh_review=False,
+            verification_status="PENDING",
+            discrepancy_reasons=[],
+        )
+
+    ocr = document.ocr_json if isinstance(document.ocr_json, dict) else {}
+
+    # Resolve declared values (explicit form payload first, then CandidateProfile fallback)
+    declared_avg = payload_dict.get("declared_average")
+    if declared_avg is None and profile is not None and profile.declared_overall_avg is not None:
+        declared_avg = float(profile.declared_overall_avg)
+
+    declared_section = payload_dict.get("declared_bac_section")
+    if not declared_section and profile is not None and document.type == "RELEVE_BAC":
+        declared_section = profile.current_specialty
+
+    declared_stage = payload_dict.get("declared_diploma_stage")
+    if not declared_stage and profile is not None:
+        declared_stage = profile.current_education_level
+
+    declared_year = payload_dict.get("declared_session_year")
+
+    extracted_avg_raw = ocr.get("general_average")
+    if extracted_avg_raw is None:
+        extracted_avg_raw = ocr.get("calculated_average")
+    extracted_avg = float(extracted_avg_raw) if extracted_avg_raw is not None else None
+
+    average_delta: float | None = None
+    average_mismatch = False
+    reasons: list[str] = []
+    if declared_avg is not None and extracted_avg is not None:
+        average_delta = round(abs(float(declared_avg) - extracted_avg), 3)
+        if average_delta > 0.25:
+            average_mismatch = True
+            reasons.append(
+                f"Écart de moyenne déclarée ({float(declared_avg):.2f}) vs relevé VLM "
+                f"({extracted_avg:.2f}) : delta={average_delta:.2f} > 0.25."
+            )
+
+    extracted_section = ocr.get("bac_section")
+    norm_decl_sec = _normalize_compare_token(declared_section)
+    norm_extr_sec = _normalize_compare_token(extracted_section)
+    section_mismatch = bool(
+        norm_decl_sec
+        and norm_extr_sec
+        and norm_extr_sec != "autre"
+        and norm_decl_sec != norm_extr_sec
+    )
+    if section_mismatch:
+        reasons.append(
+            f"Section Bac déclarée ('{declared_section}') différente du relevé VLM "
+            f"('{extracted_section}')."
+        )
+
+    extracted_stage = ocr.get("diploma_stage")
+    norm_decl_stage = _normalize_compare_token(declared_stage)
+    norm_extr_stage = _normalize_compare_token(extracted_stage)
+    diploma_stage_mismatch = bool(
+        norm_decl_stage and norm_extr_stage and norm_decl_stage != norm_extr_stage
+    )
+    if diploma_stage_mismatch:
+        reasons.append(
+            f"Niveau d'études déclaré ('{declared_stage}') différent du relevé VLM "
+            f"('{extracted_stage}')."
+        )
+
+    extracted_year = ocr.get("session_year")
+    norm_decl_yr = _normalize_compare_token(declared_year)
+    norm_extr_yr = _normalize_compare_token(extracted_year)
+    session_year_mismatch = bool(norm_decl_yr and norm_extr_yr and norm_decl_yr != norm_extr_yr)
+    if session_year_mismatch:
+        reasons.append(
+            f"Année de session déclarée ('{declared_year}') différente du relevé VLM "
+            f"('{extracted_year}')."
+        )
+
+    threshold = settings.VLM_CONFIDENCE_THRESHOLD
+    grades_res = await db.execute(
+        select(DeclaredGrade).where(
+            DeclaredGrade.candidate_id == candidate_id,
+            DeclaredGrade.source_document_id == document.id,
+        )
+    )
+    low_conf_subjects = [
+        g.subject_name
+        for g in grades_res.scalars().all()
+        if g.confidence_score is not None and float(g.confidence_score) < threshold
+    ]
+    if low_conf_subjects:
+        reasons.append(
+            f"Matières VLM sous le seuil de confiance ({threshold:.2f}) : "
+            + ", ".join(low_conf_subjects[:5])
+        )
+
+    requires_rh_review = bool(
+        average_mismatch
+        or section_mismatch
+        or diploma_stage_mismatch
+        or session_year_mismatch
+        or low_conf_subjects
+        or document.verification_status == "MISMATCH_RH"
+    )
+    next_verification = "MISMATCH_RH" if requires_rh_review else document.verification_status
+
+    report = CoherenceCheckReport(
+        candidate_id=candidate_id,
+        document_id=document.id,
+        average_delta=average_delta,
+        average_mismatch=average_mismatch,
+        section_mismatch=section_mismatch,
+        diploma_stage_mismatch=diploma_stage_mismatch,
+        session_year_mismatch=session_year_mismatch,
+        low_confidence_subjects=low_conf_subjects,
+        requires_rh_review=requires_rh_review,
+        verification_status=next_verification,  # type: ignore[arg-type]
+        discrepancy_reasons=reasons,
+    )
+
+    if persist and requires_rh_review:
+        document.verification_status = "MISMATCH_RH"
+        if profile is not None:
+            facts = dict(profile.facts) if isinstance(profile.facts, dict) else {}
+            facts["coherence_report"] = report.model_dump(mode="json")
+            profile.facts = facts
+            profile.updated_at = datetime.now(UTC)
+        db.add(
+            AuditLog(
+                actor_type="CANDIDATE" if actor_id else "SYSTEM",
+                actor_id=actor_id or str(candidate_id),
+                action="PREINSCRIPTION_COHERENCE_CHECK",
+                entity_type="document",
+                entity_id=document.id,
+                reason="VLM transcript vs pre-inscription coherence check flagged MISMATCH_RH.",
+                event_metadata={
+                    "candidate_id": str(candidate_id),
+                    "document_id": str(document.id),
+                    "average_delta": average_delta,
+                    "average_mismatch": average_mismatch,
+                    "section_mismatch": section_mismatch,
+                    "diploma_stage_mismatch": diploma_stage_mismatch,
+                    "session_year_mismatch": session_year_mismatch,
+                    "requires_rh_review": True,
+                },
+            )
+        )
+
+    return report
+
+
+async def run_candidate_coherence_check(
+    db: AsyncSession,
+    *,
+    actor: CurrentActor,
+    payload: CoherenceCheckRequest,
+) -> CoherenceCheckReport:
+    """Authenticated student endpoint handler for POST /api/v1/preinscriptions/coherence-check."""
+    candidate = await _load_owned_candidate(db, actor)
+    report = await validate_transcript_vs_preinscription(
+        candidate.id,
+        payload,
+        db,
+        actor_id=str(actor.account_id),
+        persist=True,
+    )
+    if report.requires_rh_review:
+        await db.commit()
+    return report

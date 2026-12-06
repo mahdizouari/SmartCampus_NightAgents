@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import CurrentActor, require_roles
 from app.schemas.preinscription import (
+    CoherenceCheckReport,
+    CoherenceCheckRequest,
     PreinscriptionCreateRequest,
     PreinscriptionListResponse,
     PreinscriptionPrefillResponse,
@@ -27,6 +29,20 @@ async def get_preinscription_prefill(
     db: AsyncSession = Depends(get_db),
 ) -> PreinscriptionPrefillResponse:
     return await svc.get_candidate_preinscription_prefill(db, actor=actor)
+
+
+@router.post(
+    "/coherence-check",
+    response_model=CoherenceCheckReport,
+    status_code=status.HTTP_200_OK,
+    summary="Check documentary coherence between pre-inscription and VLM transcript",
+)
+async def post_preinscription_coherence_check(
+    payload: CoherenceCheckRequest,
+    actor: CurrentActor = Depends(require_roles("student")),
+    db: AsyncSession = Depends(get_db),
+) -> CoherenceCheckReport:
+    return await svc.run_candidate_coherence_check(db, actor=actor, payload=payload)
 
 
 @router.post(
