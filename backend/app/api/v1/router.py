@@ -13,6 +13,7 @@ from app.api.v1.endpoints import (
     preinscriptions,
     qcm,
     rag,
+    responsable,
     voice_notes,
 )
 
@@ -103,4 +104,11 @@ api_router.include_router(
     appointments.router,
     prefix="/appointments",
     tags=["Appointments & Scheduling (2.1_Scheduler)"],
+)
+
+# Include NAU Responsable cockpit & 1-Page Brief endpoints under /api/v1/responsable (SA-80)
+api_router.include_router(
+    responsable.router,
+    prefix="/responsable",
+    tags=["Responsable Cockpit & 1-Page Briefs (SA-80)"],
 )
