@@ -3,6 +3,7 @@ import { isApiError } from '@/lib/api-error';
 import { authService } from '@/services/auth-service';
 import {
   CandidateDossier,
+  CandidateExecutiveBrief,
   CatalogProgramItem,
   HumanDecision,
   KnowledgeDocumentItem,
@@ -62,6 +63,51 @@ class ResponsableService {
       return await apiClient.get<CandidateDossier>(`/responsable/dossiers/${id}`);
     } catch {
       return this.dossiers.find((d) => d.id === id);
+    }
+  }
+
+  public async getDossierBrief(
+    candidateOrDossierId: string,
+    fallbackDossier?: CandidateDossier,
+  ): Promise<{ brief: CandidateExecutiveBrief; isDemo: boolean }> {
+    try {
+      const brief = await apiClient.get<CandidateExecutiveBrief>(
+        `/responsable/dossiers/${candidateOrDossierId}/brief`,
+      );
+      return { brief, isDemo: false };
+    } catch {
+      const fallbackQcm = fallbackDossier?.qcmScore ?? 0;
+      return {
+        isDemo: true,
+        brief: {
+          brief_id: null,
+          candidate_id: fallbackDossier?.id || candidateOrDossierId,
+          dossier_id: fallbackDossier?.id || null,
+          candidate_number: fallbackDossier?.candidateNumber || 'CAND-DEMO',
+          full_name: fallbackDossier?.fullName || 'Candidat NAU',
+          target_school: fallbackDossier?.targetSchool || 'IIT',
+          decision_support_flags:
+            fallbackDossier?.releveOcrConfidence !== undefined &&
+            fallbackDossier.releveOcrConfidence < 0.85
+              ? ['LOW_VLM_CONFIDENCE']
+              : [],
+          interview_talking_points: [
+            "Vérifier l'original du relevé de notes lors de l'entretien.",
+          ],
+          summary_markdown:
+            fallbackDossier?.briefSummary || 'Synthèse préparatoire indisponible hors-ligne.',
+          qcm_summary: fallbackDossier
+            ? {
+                completed: fallbackQcm > 0,
+                score_pct: fallbackQcm * 10,
+                score_out_of_10: fallbackQcm,
+                total_questions: 10,
+              }
+            : null,
+          hitl_notice:
+            "Synthèse d'aide à la décision : seul le NAU Responsable humain décide de l'admission.",
+        },
+      };
     }
   }
 

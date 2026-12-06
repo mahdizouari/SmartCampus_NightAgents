@@ -10,6 +10,7 @@ import {
   X,
   AlertCircle,
   Sparkles,
+  ClipboardCheck,
 } from 'lucide-react';
 import {
   CampusScope,
@@ -24,6 +25,7 @@ import { documentService } from '@/services/document-service';
 import { voiceNoteService } from '@/services/voice-note-service';
 import { useLanguage } from '@/lib/i18n';
 import { ChatMessageItem } from './ChatMessageItem';
+import { StudentJourneyDrawer, StudentJourneyTab } from './StudentJourneyDrawer';
 import { VoiceNoteReviewCard } from './VoiceNoteReviewCard';
 import { VisionMascot, VisionMascotState } from './VisionMascot';
 
@@ -69,6 +71,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
   const [recordedAudioBlob, setRecordedAudioBlob] = useState<Blob | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
   const [showSpeakingBurst, setShowSpeakingBurst] = useState(false);
+  const [journeyTab, setJourneyTab] = useState<StudentJourneyTab | null>(null);
 
   // Voice note review state (Step 1 -> Step 2)
   const [reviewState, setReviewState] = useState<ReviewState | null>(null);
@@ -403,9 +406,9 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
       if (session.isAnonymous) {
         onOpenAuth();
       } else if (action === 'BOOK_SLOT') {
-        void handleSend(t.bookSlotAutoMsg);
+        setJourneyTab('rdv');
       } else {
-        void handleSend(t.confirmShortlistAutoMsg);
+        setJourneyTab('prefill');
       }
     }
   };
@@ -640,6 +643,17 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
                 <Paperclip className="w-4 h-4" />
               </button>
 
+              {/* Sprint 2 Interactive Journey Drawer (VLM Prefill / QCM / RDV) */}
+              <button
+                type="button"
+                onClick={() => setJourneyTab('prefill')}
+                title="Relevé VLM, QCM & Rendez-vous"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 mb-1 text-[11px] font-semibold text-[#1B4D9B] bg-blue-50/80 hover:bg-blue-100 rounded-full transition-colors flex-shrink-0"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>Parcours</span>
+              </button>
+
               {/* Multiline Auto-Growing Textarea (Enter sends once, Shift+Enter newline) */}
               <textarea
                 ref={textareaRef}
@@ -692,6 +706,18 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
           </p>
         </div>
       </div>
+
+      <StudentJourneyDrawer
+        key={journeyTab || 'closed'}
+        open={journeyTab !== null}
+        initialTab={journeyTab || 'prefill'}
+        isAnonymous={session.isAnonymous}
+        onRequireAuth={() => {
+          setJourneyTab(null);
+          onOpenAuth();
+        }}
+        onClose={() => setJourneyTab(null)}
+      />
     </div>
   );
 };

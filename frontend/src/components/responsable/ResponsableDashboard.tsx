@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   CandidateDossier,
+  CandidateExecutiveBrief,
   CatalogProgramItem,
   HumanDecision,
   KnowledgeDocumentItem,
@@ -49,6 +50,8 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
   const [dossiers, setDossiers] = useState<CandidateDossier[]>([]);
   const [loadingDossiers, setLoadingDossiers] = useState(false);
   const [activeDossier, setActiveDossier] = useState<CandidateDossier | null>(null);
+  const [activeBrief, setActiveBrief] = useState<CandidateExecutiveBrief | null>(null);
+  const [loadingBrief, setLoadingBrief] = useState(false);
   const [decisionDossier, setDecisionDossier] = useState<CandidateDossier | null>(null);
   const [decisionChoice, setDecisionChoice] = useState<HumanDecision>('ADMITTED');
   const [decisionNotes, setDecisionNotes] = useState('');
@@ -123,6 +126,28 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
       ignore = true;
     };
   }, [selectedSchool]);
+
+  useEffect(() => {
+    if (!activeDossier) return;
+    let ignore = false;
+    Promise.resolve()
+      .then(() => {
+        if (!ignore) setLoadingBrief(true);
+        return responsableService.getDossierBrief(
+          activeDossier.id,
+          activeDossier,
+        );
+      })
+      .then(({ brief }) => {
+        if (!ignore) setActiveBrief(brief);
+      })
+      .finally(() => {
+        if (!ignore) setLoadingBrief(false);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [activeDossier]);
 
   useEffect(() => {
     if (activeTab !== 'catalog_corpus') return;
@@ -806,10 +831,30 @@ export const ResponsableDashboard: React.FC<ResponsableDashboardProps> = ({
 
               <div>
                 <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Synthèse du profil Candidat :
+                  Synthèse du profil Candidat (Brief 1 page — SA-80) :
                 </h4>
-                <div className="bg-blue-50/50 p-3.5 rounded-xl border border-blue-100 text-xs text-slate-800 leading-relaxed">
-                  {activeDossier.briefSummary || 'Aucune synthèse disponible pour ce profil.'}
+                {activeBrief && activeBrief.decision_support_flags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {activeBrief.decision_support_flags.map((flag) => (
+                      <span
+                        key={flag}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          flag.includes('MISMATCH')
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                            : 'bg-blue-100 text-blue-900'
+                        }`}
+                      >
+                        {flag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="bg-blue-50/50 p-3.5 rounded-xl border border-blue-100 text-xs text-slate-800 leading-relaxed whitespace-pre-line">
+                  {loadingBrief
+                    ? 'Chargement de la synthèse 1 page...'
+                    : activeBrief?.summary_markdown ||
+                      activeDossier.briefSummary ||
+                      'Aucune synthèse disponible pour ce profil.'}
                 </div>
               </div>
 

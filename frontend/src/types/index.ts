@@ -300,6 +300,42 @@ export interface OrientationDossier {
   preferred_tracks: string[];
 }
 
+export interface AppointmentSlotItem {
+  id: string;
+  school_code: SchoolCodeLower;
+  responsable_id: string;
+  start_time: string;
+  end_time: string;
+  room_or_link?: string | null;
+  status: 'FREE' | 'HELD' | 'BOOKED' | 'CANCELLED';
+}
+
+export interface CandidateExecutiveBrief {
+  brief_id?: string | null;
+  candidate_id: string;
+  dossier_id?: string | null;
+  candidate_number: string;
+  full_name: string;
+  target_school: SchoolCode;
+  decision_support_flags: string[];
+  interview_talking_points: string[];
+  summary_markdown: string;
+  qcm_summary?: {
+    completed: boolean;
+    score_pct?: number | null;
+    score_out_of_10?: number | null;
+    total_questions?: number;
+    correct_count?: number;
+  } | null;
+  vlm_verification?: {
+    has_transcript: boolean;
+    verification_status: string;
+    discrepancy_detected?: boolean;
+    needs_manual_review?: boolean;
+  } | null;
+  hitl_notice: string;
+}
+
 export type PreinscriptionStatus =
   | 'PREINSCRIBED'
   | 'QCM_DONE'
