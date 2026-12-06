@@ -2011,6 +2011,54 @@ class VisionSupervisor:
                         "used_fallback": False,
                     }
 
+            # 2c. SA-84 Progressive Registrar Accompaniment (Steps 5–8: SA-82 / SA-87 / SA-83)
+            if sub_agent == "1.6_Registrar" and not has_explicit_tools and context.is_authenticated:
+                from app.core.deps import CurrentActor
+                from app.services.registrar_journey_service import advance_registrar_journey
+
+                reg_actor = CurrentActor(
+                    account_id=context.account_id or "anonymous",
+                    role=context.actor_role,
+                    candidate_id=context.candidate_id,
+                )
+                reg_res = await advance_registrar_journey(
+                    context.db,
+                    message=user_msg,
+                    actor=reg_actor,
+                    declared_facts=facts_now,
+                    current_status=state.get("candidate_status", "AUTHENTICATED"),
+                    dialect=state.get("detected_dialect", "French"),
+                    campus_scope=context.campus_scope,
+                )
+                if reg_res.handled:
+                    next_st = state.get("candidate_status")
+                    if reg_res.next_status and reg_res.next_status != next_st:
+                        assert_vision_status_transition_allowed(
+                            reg_res.next_status,
+                            current_status=next_st,
+                            require_current_status=False,
+                        )
+                        next_st = reg_res.next_status
+                    tool_dicts = [tc.model_dump() for tc in reg_res.tool_calls]
+                    return {
+                        "nodes_visited": visited,
+                        "active_sub_agent": "1.6_Registrar",
+                        "candidate_status": next_st,
+                        "declared_facts": reg_res.updated_declared_facts,
+                        "draft_reply": reg_res.reply_text,
+                        "citations": [],
+                        "retrieved_chunks": [],
+                        "tool_calls": [*(state.get("tool_calls") or []), *tool_dicts],
+                        "action_prompt": reg_res.action_prompt,
+                        "suggested_actions": reg_res.suggested_actions,
+                        "hitl_interrupt": reg_res.hitl_interrupt,
+                        "crag_status": None,
+                        "has_grounding": False,
+                        "provider": "registrar_journey",
+                        "model_used": "sa84-registrar-journey-v1",
+                        "used_fallback": False,
+                    }
+
             # 3. Execute explicit or dynamically selected sub-agent tools (SA-70)
             tool_records, tool_chunks, gate_prompt, rag_tool_meta = (
                 await self._run_subagent_tools(
