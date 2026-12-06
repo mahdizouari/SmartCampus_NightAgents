@@ -1722,6 +1722,35 @@ class VisionSupervisor:
             else:
                 intent = "CHECK_ELIGIBILITY"
                 sub_agent = "1.3_Gatekeeper"
+        else:
+            # SA-84: Keep active multi-turn 1.6_Registrar flows on 1.6_Registrar
+            reg_meta = declared_facts.get("registrar_journey")
+            in_active_registrar = bool(
+                state.get("is_authenticated")
+                and isinstance(reg_meta, dict)
+                and (
+                    reg_meta.get("awaiting_confirmation")
+                    or (
+                        reg_meta.get("active_intent")
+                        in {"START_PREINSCRIPTION", "BOOK_INTERVIEW_SLOT", "RESCHEDULE_INTERVIEW"}
+                        and (
+                            reg_meta.get("pending_slot")
+                            or reg_meta.get("proposed_slots")
+                            or reg_meta.get("awaiting_school_or_program")
+                            or not reg_meta.get("school_code")
+                            or not reg_meta.get("program_code")
+                        )
+                    )
+                )
+            )
+            if in_active_registrar and not is_social_turn:
+                from app.services.registrar_journey_service import match_registrar_intent
+
+                if match_registrar_intent(user_message, declared_facts=declared_facts) is not None:
+                    intent = "PREINSCRIPTION_AND_RELEVE"
+                    sub_agent = "1.6_Registrar"
+                    confidence = max(confidence, 0.90)
+                    needs_reformulation = False
 
         reformulation_msg = (
             llm_mod._build_reformulation_fallback_reply(lang_code, dialect)
@@ -2011,6 +2040,64 @@ class VisionSupervisor:
                         "used_fallback": False,
                     }
 
+            # 2c. SA-84 Progressive Registrar Accompaniment (Steps 5–8: SA-82 / SA-87 / SA-83)
+            if sub_agent == "1.6_Registrar" and not has_explicit_tools and context.is_authenticated:
+                from app.core.deps import CurrentActor
+                from app.services.registrar_journey_service import (
+                    advance_registrar_journey,
+                    match_registrar_intent,
+                )
+
+                r_intent_preview = match_registrar_intent(user_msg, declared_facts=facts_now)
+                # Let SA-70 tool_dispatcher execute start_qcm_session_tool with AuditLog when wired
+                if r_intent_preview is not None and not (
+                    r_intent_preview == "START_QCM"
+                    and self.tool_dispatcher is not None
+                    and self.auto_select_tools
+                ):
+                    reg_actor = CurrentActor(
+                        account_id=context.account_id or "anonymous",
+                        role=context.actor_role,
+                        candidate_id=context.candidate_id,
+                    )
+                    reg_res = await advance_registrar_journey(
+                        context.db,
+                        message=user_msg,
+                        actor=reg_actor,
+                        declared_facts=facts_now,
+                        current_status=state.get("candidate_status", "AUTHENTICATED"),
+                        dialect=state.get("detected_dialect", "French"),
+                        campus_scope=context.campus_scope,
+                    )
+                    if reg_res.handled:
+                        next_st = state.get("candidate_status")
+                        if reg_res.next_status and reg_res.next_status != next_st:
+                            assert_vision_status_transition_allowed(
+                                reg_res.next_status,
+                                current_status=next_st,
+                                require_current_status=False,
+                            )
+                            next_st = reg_res.next_status
+                        tool_dicts = [tc.model_dump() for tc in reg_res.tool_calls]
+                        return {
+                            "nodes_visited": visited,
+                            "active_sub_agent": "1.6_Registrar",
+                            "candidate_status": next_st,
+                            "declared_facts": reg_res.updated_declared_facts,
+                            "draft_reply": reg_res.reply_text,
+                            "citations": [],
+                            "retrieved_chunks": [],
+                            "tool_calls": [*(state.get("tool_calls") or []), *tool_dicts],
+                            "action_prompt": reg_res.action_prompt,
+                            "suggested_actions": reg_res.suggested_actions,
+                            "hitl_interrupt": reg_res.hitl_interrupt,
+                            "crag_status": None,
+                            "has_grounding": False,
+                            "provider": "registrar_journey",
+                            "model_used": "sa84-registrar-journey-v1",
+                            "used_fallback": False,
+                        }
+
             # 3. Execute explicit or dynamically selected sub-agent tools (SA-70)
             tool_records, tool_chunks, gate_prompt, rag_tool_meta = (
                 await self._run_subagent_tools(
@@ -2193,7 +2280,10 @@ class VisionSupervisor:
         if is_authenticated and candidate_id and db is not None:
             try:
                 cand_uuid = UUID(str(candidate_id))
-                has_journey_facts = bool(declared_facts_state.get("orientation_journey"))
+                has_journey_facts = bool(
+                    declared_facts_state.get("orientation_journey")
+                    or declared_facts_state.get("registrar_journey")
+                )
                 cand_profile = await db.get(CandidateProfile, cand_uuid)
                 cand_row = (
                     await db.get(Candidate, cand_uuid)
