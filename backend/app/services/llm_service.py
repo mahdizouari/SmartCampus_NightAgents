@@ -479,6 +479,10 @@ def classify_intent_and_subagent(
             "ocr",
             "préinscription",
             "preinscription",
+            "inscrire",
+            "nsajel",
+            "أريد التسجيل",
+            "نحب نسجل",
             "qcm",
             "quiz",
             "upload",
@@ -658,6 +662,49 @@ def classify_intent_and_subagent(
         "1.1_Listener",
         None,
         ["Découvrir les formations IIT & ISB", "Simuler mon orientation"],
+    )
+
+
+def classify_registrar_sub_intent(
+    message: str,
+    *,
+    is_authenticated: bool = False,
+    declared_facts: dict[str, Any] | None = None,
+) -> tuple[str, ActionPrompt, list[str]]:
+    """Classify 1.6_Registrar sub-intent (START_PREINSCRIPTION, BOOK_INTERVIEW_SLOT,
+    RESCHEDULE_INTERVIEW, START_QCM) and return matching action_prompt & suggested_actions.
+    """
+    from app.services.registrar_journey_service import classify_registrar_intent
+
+    r_intent = classify_registrar_intent(message, declared_facts=declared_facts)
+    if not is_authenticated:
+        return (
+            r_intent,
+            "AUTH_REQUIRED",
+            ["Créer un compte / Se connecter", "Voir les pièces requises"],
+        )
+    if r_intent == "BOOK_INTERVIEW_SLOT":
+        return (
+            r_intent,
+            "BOOK_SLOT",
+            ["Consulter les créneaux disponibles", "Préparer le QCM d'entretien"],
+        )
+    if r_intent == "RESCHEDULE_INTERVIEW":
+        return (
+            r_intent,
+            "BOOK_SLOT",
+            ["Replanifier mon entretien", "Consulter mon rendez-vous"],
+        )
+    if r_intent == "START_QCM":
+        return (
+            r_intent,
+            "BOOK_SLOT",
+            ["Lancer le QCM d'entretien", "Consulter les créneaux disponibles"],
+        )
+    return (
+        r_intent,
+        "UPLOAD_RELEVE",
+        ["Compléter ma préinscription", "Téléverser mon relevé"],
     )
 
 

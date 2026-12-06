@@ -3940,3 +3940,27 @@ def reset_default_action_guard() -> None:
     """Reset the singleton `AgentActionSecurityGuard` (test helper)."""
     global _default_action_guard
     _default_action_guard = None
+
+
+async def accompany_registrar_turn(
+    db: AsyncSession | None,
+    *,
+    message: str,
+    actor: CurrentActor | None,
+    declared_facts: dict[str, Any] | None = None,
+    current_status: str = "AUTHENTICATED",
+    dialect: Literal["French", "Tunisian_Derja", "Arabizi"] = "French",
+    campus_scope: str | None = None,
+):
+    """SA-84 conversational accompaniment entrypoint for 1.6_Registrar (SA-82 / SA-83 / SA-87)."""
+    from app.services.registrar_journey_service import advance_registrar_journey
+
+    return await advance_registrar_journey(
+        db,
+        message=message,
+        actor=actor,
+        declared_facts=declared_facts,
+        current_status=current_status,
+        dialect=dialect,
+        campus_scope=campus_scope,
+    )

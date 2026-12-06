@@ -14,7 +14,7 @@ from app.core.deps import create_access_token
 from app.main import app
 from app.models.preinscription import Preinscription
 from app.models.schools import SCHOOL_MODELS
-from app.models.users import AuditLog, Candidate, OutboxEvent
+from app.models.users import AuditLog, Candidate, CandidateProfile, OutboxEvent
 from app.services import qcm_session_service as svc
 from app.services.qcm_bank_service import query_question_bank
 
@@ -30,6 +30,7 @@ class _ScalarResult:
 class FakeQcmDb:
     def __init__(self) -> None:
         self.candidates: dict[UUID, Candidate] = {}
+        self.profiles: dict[UUID, CandidateProfile] = {}
         self.preinscriptions: dict[UUID, Preinscription] = {}
         self.dossiers: dict[UUID, Any] = {}
         self.qcm_results: list[Any] = []
@@ -81,6 +82,8 @@ class FakeQcmDb:
     async def get(self, model: type[Any], key: UUID) -> Any:
         if model is Candidate:
             return self.candidates.get(key)
+        if model is CandidateProfile:
+            return self.profiles.get(key)
         for bundle in SCHOOL_MODELS.values():
             if model is bundle.dossier:
                 return self.dossiers.get(key)
@@ -113,6 +116,8 @@ class FakeQcmDb:
             self.audits.append(obj)
         elif isinstance(obj, OutboxEvent):
             self.outbox.append(obj)
+        elif isinstance(obj, CandidateProfile):
+            self.profiles[obj.candidate_id] = obj
         else:
             if getattr(obj, "id", None) is None:
                 obj.id = uuid4()
