@@ -46,6 +46,7 @@ from app.schemas.qcm import (
 from app.services.qcm_bank_service import (
     QCM_CATEGORIES,
     QCM_DIFFICULTIES,
+    QCM_FILIERES_BY_SCHOOL,
     QcmCategory,
     QcmDifficulty,
     QcmOptionKey,
@@ -437,6 +438,20 @@ async def evaluate_and_persist_qcm_attempt(
     """Grade submitted QCM answers, persist results/profile, transition to QCM_DONE & outbox."""
     candidate = await _load_owned_candidate(db, actor, for_update=True)
     school_code: QcmSchoolCode = payload.school_code
+    if (
+        payload.filiere is not None
+        and payload.filiere not in QCM_FILIERES_BY_SCHOOL[school_code]
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "error_code": "INVALID_QCM_FILIERE",
+                "message": (
+                    f"Filiere '{payload.filiere}' does not belong to school "
+                    f"'{school_code}'."
+                ),
+            },
+        )
 
     pre_res = await db.execute(
         select(Preinscription).where(
@@ -453,6 +468,17 @@ async def evaluate_and_persist_qcm_attempt(
                 "message": (
                     f"An active {school_code.upper()} pre-inscription is required "
                     "before QCM evaluation."
+                ),
+            },
+        )
+    if preinscription.status != "PREINSCRIBED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "error_code": "QCM_ALREADY_COMPLETED_OR_NOT_READY",
+                "message": (
+                    f"Pre-inscription status '{preinscription.status}' does not allow "
+                    "QCM evaluation."
                 ),
             },
         )
@@ -517,14 +543,20 @@ async def evaluate_and_persist_qcm_attempt(
         if profile is None:
             profile = CandidateProfile(
                 candidate_id=candidate.id,
-                facts={"qcm_evaluation": qcm_snapshot},
+                facts={
+                    "qcm_evaluation": qcm_snapshot,
+                    "qcm_evaluations_by_school": {school_code: qcm_snapshot},
+                },
                 summary="",
                 updated_at=now,
             )
             db.add(profile)
         else:
             updated_facts = dict(profile.facts or {})
+            by_school = dict(updated_facts.get("qcm_evaluations_by_school") or {})
+            by_school[school_code] = qcm_snapshot
             updated_facts["qcm_evaluation"] = qcm_snapshot
+            updated_facts["qcm_evaluations_by_school"] = by_school
             profile.facts = updated_facts
             profile.updated_at = now
 

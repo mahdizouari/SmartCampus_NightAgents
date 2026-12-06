@@ -104,6 +104,36 @@ class FakeEvalDb:
         )
         return account_id, candidate_id, dossier_id, preinscription_id
 
+    def add_school_preinscription(
+        self,
+        candidate_id: UUID,
+        *,
+        school_code: str,
+        preinscription_status: str = "PREINSCRIBED",
+    ) -> tuple[UUID, UUID]:
+        program_id = uuid4()
+        dossier_id = uuid4()
+        preinscription_id = uuid4()
+        dossier_cls = SCHOOL_MODELS[school_code].dossier
+        self.dossiers[dossier_id] = dossier_cls(
+            id=dossier_id,
+            dossier_number=f"{school_code.upper()}-{uuid4().hex[:10].upper()}",
+            candidate_id=candidate_id,
+            program_id=program_id,
+            confirmed_profile={"current_education_level": "BAC"},
+            status=preinscription_status,
+        )
+        self.preinscriptions[preinscription_id] = Preinscription(
+            id=preinscription_id,
+            candidate_id=candidate_id,
+            program_id=program_id,
+            school_code=school_code,
+            dossier_id=dossier_id,
+            status=preinscription_status,
+            submitted_at=datetime.now(UTC),
+        )
+        return dossier_id, preinscription_id
+
     async def get(self, model: type[Any], key: UUID) -> Any:
         if model is Candidate:
             return self.candidates.get(key)
@@ -615,3 +645,74 @@ def test_sa87_submit_populates_sa88_evaluation_summary_and_responsable_report(
     rep_body = report.json()
     assert rep_body["score_pct"] == 100.0
     _assert_hitl_compliant(rep_body["diagnostic"], rep_body["candidate_status"])
+
+
+def test_evaluate_guards_replay_cross_school_filiere_and_multi_school_profile(
+    eval_client: tuple[TestClient, FakeEvalDb],
+):
+    """Reject cross-school filiere (422) & replay (409), while allowing distinct school QCM."""
+    client, db = eval_client
+    acc_id, cand_id, _, _ = db.seed_preinscribed_candidate(school_code="iit", with_profile=True)
+    db.add_school_preinscription(cand_id, school_code="isb")
+    cand_headers = _auth_headers(acc_id, role="student", candidate_id=cand_id)
+
+    iit_q = query_question_bank(school_code="iit")[0]
+    isb_q = query_question_bank(school_code="isb")[0]
+
+    # 1. Cross-school filiere ('business' on 'iit') -> 422 INVALID_QCM_FILIERE
+    bad_filiere = client.post(
+        "/api/v1/qcm/evaluate",
+        headers=cand_headers,
+        json={
+            "school_code": "iit",
+            "filiere": "business",
+            "answers": [{"question_id": iit_q.id, "selected_option": iit_q.correct_option}],
+        },
+    )
+    assert bad_filiere.status_code == 422
+    assert bad_filiere.json()["detail"]["error_code"] == "INVALID_QCM_FILIERE"
+
+    # 2. Valid IIT evaluation -> 200 OK
+    first_iit = client.post(
+        "/api/v1/qcm/evaluate",
+        headers=cand_headers,
+        json={
+            "school_code": "iit",
+            "filiere": "engineering",
+            "answers": [{"question_id": iit_q.id, "selected_option": iit_q.correct_option}],
+        },
+    )
+    assert first_iit.status_code == 200
+
+    # 3. Replay on same school ('iit' now QCM_DONE) -> 409 QCM_ALREADY_COMPLETED_OR_NOT_READY
+    replay_iit = client.post(
+        "/api/v1/qcm/evaluate",
+        headers=cand_headers,
+        json={
+            "school_code": "iit",
+            "answers": [
+                {
+                    "question_id": iit_q.id,
+                    "selected_option": _wrong_opt(iit_q.correct_option),
+                }
+            ],
+        },
+    )
+    assert replay_iit.status_code == 409
+    assert replay_iit.json()["detail"]["error_code"] == "QCM_ALREADY_COMPLETED_OR_NOT_READY"
+
+    # 4. Second school ('isb' still PREINSCRIBED) succeeds and preserves per-school history
+    eval_isb = client.post(
+        "/api/v1/qcm/evaluate",
+        headers=cand_headers,
+        json={
+            "school_code": "isb",
+            "filiere": "business",
+            "answers": [{"question_id": isb_q.id, "selected_option": isb_q.correct_option}],
+        },
+    )
+    assert eval_isb.status_code == 200
+    profile = db.profiles[cand_id]
+    assert profile.facts["bac_section"] == "Mathématiques"
+    assert set(profile.facts["qcm_evaluations_by_school"]) == {"iit", "isb"}
+    assert profile.facts["qcm_evaluation"]["school_code"] == "isb"
