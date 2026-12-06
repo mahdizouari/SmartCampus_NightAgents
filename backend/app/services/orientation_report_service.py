@@ -852,13 +852,13 @@ async def _load_candidate_bundle(
                 dec_acc = dec_acc_res.scalar_one_or_none()
                 decider_name = dec_acc.full_name if dec_acc else str(decision_row.decided_by)
 
-    # Latest interview appointment & slot
+    # Latest interview appointment & slot (scoped by school_code when available)
     interview_slot: InterviewSlotSummary | None = None
+    appt_stmt = select(Appointment).where(Appointment.candidate_id == candidate.id)
+    if school_code is not None:
+        appt_stmt = appt_stmt.where(Appointment.school_code == school_code)
     appt_res = await db.execute(
-        select(Appointment)
-        .where(Appointment.candidate_id == candidate.id)
-        .order_by(Appointment.created_at.desc())
-        .limit(1)
+        appt_stmt.order_by(Appointment.created_at.desc()).limit(1)
     )
     appt = appt_res.scalar_one_or_none()
     if appt is not None and appt.slot_id is not None:
@@ -918,7 +918,14 @@ async def generate_student_orientation_report(
                 detail="Candidates can only access their own orientation report.",
             )
 
-    candidate, school_code, dossier = await _resolve_candidate_by_id_or_dossier(db, candidate_id)
+    allowed_schools = (
+        (_require_responsable_scope(actor),) if actor.role == "responsable" else SCHOOL_CODES
+    )
+    candidate, school_code, dossier = await _resolve_candidate_by_id_or_dossier(
+        db,
+        candidate_id,
+        allowed_schools=allowed_schools,
+    )
     _enforce_report_access(actor=actor, candidate=candidate, effective_school=school_code)
 
     bundle = await _load_candidate_bundle(

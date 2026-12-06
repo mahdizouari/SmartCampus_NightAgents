@@ -236,8 +236,12 @@ class InMemoryReportSession:
             return _FakeResult(rows[:1])
 
         if entity is Appointment:
-            target_id = next(iter(params.values()), None)
-            rows = [a for a in self.appointments if a.candidate_id == target_id]
+            rows = list(self.appointments)
+            for key, val in params.items():
+                if "candidate_id" in key:
+                    rows = [a for a in rows if a.candidate_id == val]
+                elif "school_code" in key:
+                    rows = [a for a in rows if a.school_code == val]
             rows.sort(
                 key=lambda a: a.created_at or datetime.min.replace(tzinfo=UTC),
                 reverse=True,
@@ -1126,5 +1130,63 @@ def test_existing_human_decision_is_surfaced_read_only_in_cockpit_and_brief():
         assert r_brief.json()["existing_human_decision"]["decision"] == "ADMITTED"
         assert len(db.decisions["iit"]) == 1
         assert db.commit_count == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_responsable_report_prevalidates_missing_scope_and_scopes_appointments():
+    """Missing-scope responsable gets 403 on unknown UUID; briefs ignore other-school RDVs."""
+    db, ids = _build_fixture_world()
+    # Add a newer ISB appointment for the IIT candidate to ensure IIT brief filters it out
+    isb_slot_id = uuid.uuid4()
+    isb_resp_id = uuid.uuid4()
+    db.accounts.append(
+        Account(
+            id=isb_resp_id,
+            email="isb.resp@nau.tn",
+            full_name="Dr. ISB Only",
+            auth_provider="EMAIL_OTP",
+            is_active=True,
+        )
+    )
+    db.slots.append(
+        Slot(
+            id=isb_slot_id,
+            school_code="isb",
+            responsable_id=isb_resp_id,
+            start_time=datetime(2026, 8, 1, 14, 0, tzinfo=UTC),
+            end_time=datetime(2026, 8, 1, 14, 30, tzinfo=UTC),
+            status="BOOKED",
+        )
+    )
+    db.appointments.append(
+        Appointment(
+            id=uuid.uuid4(),
+            candidate_id=ids["iit_cand_id"],
+            slot_id=isb_slot_id,
+            school_code="isb",
+            state="BOOKED",
+            created_at=datetime(2026, 7, 20, 9, 0, tzinfo=UTC),
+        )
+    )
+
+    client = _make_client(db)
+    try:
+        # 1. Missing-scope responsable gets 403 even on an unknown UUID (consistent with /brief)
+        noscope_hdr = _auth_header("responsable", school_scope=None)
+        r_noscope = client.get(f"/api/v1/orientation/report/{uuid.uuid4()}", headers=noscope_hdr)
+        assert r_noscope.status_code == 403
+
+        # 2. IIT brief/dossier still shows the IIT appointment, never the newer ISB one
+        resp_iit = _auth_header("responsable", school_scope="iit")
+        r_brief = client.get(
+            f"/api/v1/responsable/dossiers/{ids['iit_cand_id']}/brief?persist=false",
+            headers=resp_iit,
+        )
+        assert r_brief.status_code == 200
+        slot_summary = r_brief.json()["interview_slot"]
+        assert slot_summary is not None
+        assert slot_summary["date"] == "2026-07-15"
+        assert slot_summary["responsableName"] == "Dr. Karim Trabelsi"
     finally:
         app.dependency_overrides.clear()
