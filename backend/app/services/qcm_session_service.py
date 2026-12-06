@@ -68,6 +68,7 @@ from app.services.qcm_evaluation_service import (
     build_candidate_evaluation_summary,
     build_qcm_diagnostic_summary,
     grade_qcm_answers,
+    upsert_candidate_profile_qcm_facts,
 )
 from app.services.vision_supervisor import (
     build_outbox_handoff_spec,
@@ -646,6 +647,16 @@ async def submit_qcm_session(
     )
     db.add(qcm_result)
     await db.flush()
+
+    await upsert_candidate_profile_qcm_facts(
+        db,
+        candidate_id=candidate.id,
+        school_code=school_code,
+        qcm_result_id=qcm_result.id,
+        grading=grading,
+        diagnostic=diagnostic,
+        evaluated_at=now,
+    )
 
     dossier.status = "QCM_DONE"
     dossier.updated_at = now

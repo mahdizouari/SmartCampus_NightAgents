@@ -429,6 +429,69 @@ def _serialize_difficulty_scores(
     return {diff: score.model_dump() for diff, score in difficulty_breakdown.items()}
 
 
+def build_qcm_profile_snapshot(
+    *,
+    school_code: SchoolCodeLower,
+    qcm_result_id: UUID,
+    grading: QcmGradingResult,
+    diagnostic: QcmDiagnosticSummary,
+    evaluated_at: datetime,
+) -> dict[str, Any]:
+    """Build the canonical CandidateProfile.facts snapshot for a completed QCM."""
+    return {
+        "qcm_result_id": str(qcm_result_id),
+        "school_code": school_code,
+        "score_pct": grading.score_pct,
+        "correct_count": grading.correct_count,
+        "total_questions": grading.total_questions,
+        "category_scores": _serialize_category_scores(grading.category_scores),
+        "difficulty_breakdown": _serialize_difficulty_scores(grading.difficulty_breakdown),
+        "diagnostic": diagnostic.model_dump(),
+        "evaluated_at": evaluated_at.isoformat(),
+    }
+
+
+async def upsert_candidate_profile_qcm_facts(
+    db: AsyncSession,
+    *,
+    candidate_id: UUID,
+    school_code: SchoolCodeLower,
+    qcm_result_id: UUID,
+    grading: QcmGradingResult,
+    diagnostic: QcmDiagnosticSummary,
+    evaluated_at: datetime,
+) -> dict[str, Any]:
+    """Sync CandidateProfile.facts['qcm_evaluation'] and per-school snapshots."""
+    qcm_snapshot = build_qcm_profile_snapshot(
+        school_code=school_code,
+        qcm_result_id=qcm_result_id,
+        grading=grading,
+        diagnostic=diagnostic,
+        evaluated_at=evaluated_at,
+    )
+    profile = await db.get(CandidateProfile, candidate_id)
+    if profile is None:
+        profile = CandidateProfile(
+            candidate_id=candidate_id,
+            facts={
+                "qcm_evaluation": qcm_snapshot,
+                "qcm_evaluations_by_school": {school_code: qcm_snapshot},
+            },
+            summary="",
+            updated_at=evaluated_at,
+        )
+        db.add(profile)
+    else:
+        updated_facts = dict(profile.facts or {})
+        by_school = dict(updated_facts.get("qcm_evaluations_by_school") or {})
+        by_school[school_code] = qcm_snapshot
+        updated_facts["qcm_evaluation"] = qcm_snapshot
+        updated_facts["qcm_evaluations_by_school"] = by_school
+        profile.facts = updated_facts
+        profile.updated_at = evaluated_at
+    return qcm_snapshot
+
+
 async def evaluate_and_persist_qcm_attempt(
     db: AsyncSession,
     *,
@@ -515,17 +578,6 @@ async def evaluate_and_persist_qcm_attempt(
     diagnostic = build_qcm_diagnostic_summary(grading, filiere=filiere_hint)
     now = datetime.now(UTC)
 
-    qcm_snapshot = {
-        "school_code": school_code,
-        "score_pct": grading.score_pct,
-        "correct_count": grading.correct_count,
-        "total_questions": grading.total_questions,
-        "category_scores": _serialize_category_scores(grading.category_scores),
-        "difficulty_breakdown": _serialize_difficulty_scores(grading.difficulty_breakdown),
-        "diagnostic": diagnostic.model_dump(),
-        "evaluated_at": now.isoformat(),
-    }
-
     try:
         qcm_result = school_models.qcm_result(
             dossier_id=dossier.id,
@@ -538,27 +590,15 @@ async def evaluate_and_persist_qcm_attempt(
         db.add(qcm_result)
         await db.flush()
 
-        qcm_snapshot["qcm_result_id"] = str(qcm_result.id)
-        profile = await db.get(CandidateProfile, candidate.id)
-        if profile is None:
-            profile = CandidateProfile(
-                candidate_id=candidate.id,
-                facts={
-                    "qcm_evaluation": qcm_snapshot,
-                    "qcm_evaluations_by_school": {school_code: qcm_snapshot},
-                },
-                summary="",
-                updated_at=now,
-            )
-            db.add(profile)
-        else:
-            updated_facts = dict(profile.facts or {})
-            by_school = dict(updated_facts.get("qcm_evaluations_by_school") or {})
-            by_school[school_code] = qcm_snapshot
-            updated_facts["qcm_evaluation"] = qcm_snapshot
-            updated_facts["qcm_evaluations_by_school"] = by_school
-            profile.facts = updated_facts
-            profile.updated_at = now
+        qcm_snapshot = await upsert_candidate_profile_qcm_facts(
+            db,
+            candidate_id=candidate.id,
+            school_code=school_code,
+            qcm_result_id=qcm_result.id,
+            grading=grading,
+            diagnostic=diagnostic,
+            evaluated_at=now,
+        )
 
         dossier.status = "QCM_DONE"
         dossier.updated_at = now

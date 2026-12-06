@@ -646,6 +646,12 @@ def test_sa87_submit_populates_sa88_evaluation_summary_and_responsable_report(
     assert rep_body["score_pct"] == 100.0
     _assert_hitl_compliant(rep_body["diagnostic"], rep_body["candidate_status"])
 
+    # Session submit also syncs CandidateProfile.facts['qcm_evaluation'] & per-school snapshot
+    assert cand_id in db.profiles
+    synced_facts = db.profiles[cand_id].facts
+    assert synced_facts["qcm_evaluation"]["qcm_result_id"] == body["qcm_result_id"]
+    assert synced_facts["qcm_evaluations_by_school"]["iit"]["score_pct"] == 100.0
+
 
 def test_evaluate_guards_replay_cross_school_filiere_and_multi_school_profile(
     eval_client: tuple[TestClient, FakeEvalDb],
