@@ -1722,6 +1722,35 @@ class VisionSupervisor:
             else:
                 intent = "CHECK_ELIGIBILITY"
                 sub_agent = "1.3_Gatekeeper"
+        else:
+            # SA-84: Keep active multi-turn 1.6_Registrar flows on 1.6_Registrar
+            reg_meta = declared_facts.get("registrar_journey")
+            in_active_registrar = bool(
+                state.get("is_authenticated")
+                and isinstance(reg_meta, dict)
+                and (
+                    reg_meta.get("awaiting_confirmation")
+                    or (
+                        reg_meta.get("active_intent")
+                        in {"START_PREINSCRIPTION", "BOOK_INTERVIEW_SLOT", "RESCHEDULE_INTERVIEW"}
+                        and (
+                            reg_meta.get("pending_slot")
+                            or reg_meta.get("proposed_slots")
+                            or reg_meta.get("awaiting_school_or_program")
+                            or not reg_meta.get("school_code")
+                            or not reg_meta.get("program_code")
+                        )
+                    )
+                )
+            )
+            if in_active_registrar and not is_social_turn:
+                from app.services.registrar_journey_service import match_registrar_intent
+
+                if match_registrar_intent(user_message, declared_facts=declared_facts) is not None:
+                    intent = "PREINSCRIPTION_AND_RELEVE"
+                    sub_agent = "1.6_Registrar"
+                    confidence = max(confidence, 0.90)
+                    needs_reformulation = False
 
         reformulation_msg = (
             llm_mod._build_reformulation_fallback_reply(lang_code, dialect)
@@ -2016,12 +2045,12 @@ class VisionSupervisor:
                 from app.core.deps import CurrentActor
                 from app.services.registrar_journey_service import (
                     advance_registrar_journey,
-                    classify_registrar_intent,
+                    match_registrar_intent,
                 )
 
-                r_intent_preview = classify_registrar_intent(user_msg, declared_facts=facts_now)
+                r_intent_preview = match_registrar_intent(user_msg, declared_facts=facts_now)
                 # Let SA-70 tool_dispatcher execute start_qcm_session_tool with AuditLog when wired
-                if not (
+                if r_intent_preview is not None and not (
                     r_intent_preview == "START_QCM"
                     and self.tool_dispatcher is not None
                     and self.auto_select_tools
@@ -2251,7 +2280,10 @@ class VisionSupervisor:
         if is_authenticated and candidate_id and db is not None:
             try:
                 cand_uuid = UUID(str(candidate_id))
-                has_journey_facts = bool(declared_facts_state.get("orientation_journey"))
+                has_journey_facts = bool(
+                    declared_facts_state.get("orientation_journey")
+                    or declared_facts_state.get("registrar_journey")
+                )
                 cand_profile = await db.get(CandidateProfile, cand_uuid)
                 cand_row = (
                     await db.get(Candidate, cand_uuid)

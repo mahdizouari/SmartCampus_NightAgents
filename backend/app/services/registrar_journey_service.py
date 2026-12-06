@@ -113,12 +113,30 @@ class RegistrarJourneyResult(BaseModel):
     hitl_interrupt: dict[str, Any] | None = None
 
 
-def classify_registrar_intent(
+def _is_unauthenticated_actor(actor: CurrentActor | None) -> bool:
+    if actor is None:
+        return True
+    role_lower = (actor.role or "").strip().lower()
+    return role_lower in {"visitor", "guest", "anonymous"} or (
+        actor.account_id in {"", "anonymous"} and not actor.candidate_id
+    )
+
+
+def _extract_http_error_message(exc: HTTPException) -> str:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        msg = detail.get("message") or detail.get("detail") or detail.get("error_code")
+        if msg:
+            return str(msg)
+    return str(detail)
+
+
+def match_registrar_intent(
     message: str,
     *,
     declared_facts: dict[str, Any] | None = None,
-) -> RegistrarIntent:
-    """Classify a 1.6_Registrar message into one of the 4 canonical SA-84 intents."""
+) -> RegistrarIntent | None:
+    """Match an explicit SA-84 action intent or active continuation; None for pure Q&A."""
     journey = (declared_facts or {}).get("registrar_journey") or {}
     active_flow = journey.get("active_intent")
     awaiting = bool(journey.get("awaiting_confirmation"))
@@ -141,9 +159,34 @@ def classify_registrar_intent(
     if _PREINSCRIPTION_RE.search(message):
         return "START_PREINSCRIPTION"
 
-    if active_flow in REGISTRAR_INTENTS:
+    # Continue an active multi-turn wizard only if it is still awaiting input (not pure Q&A)
+    if active_flow in REGISTRAR_INTENTS and (
+        awaiting
+        or journey.get("pending_slot")
+        or journey.get("proposed_slots")
+        or not journey.get("school_code")
+        or not journey.get("program_code")
+    ):
+        # Avoid hijacking explicit informational questions about required documents/fees
+        if re.search(
+            r"\b(quels?|quelles?|pi[eè]ces|documents?\s+(?:requis|demand[eé]s|n[eé]cessaires)|frais|tarif)\b",
+            message,
+            re.IGNORECASE,
+        ):
+            return None
         return active_flow  # type: ignore[return-value]
-    return "START_PREINSCRIPTION"
+
+    return None
+
+
+def classify_registrar_intent(
+    message: str,
+    *,
+    declared_facts: dict[str, Any] | None = None,
+) -> RegistrarIntent:
+    """Classify a 1.6_Registrar message into one of the 4 canonical SA-84 intents."""
+    matched = match_registrar_intent(message, declared_facts=declared_facts)
+    return matched if matched is not None else "START_PREINSCRIPTION"
 
 
 async def _lookup_program(db: AsyncSession, program_code: str) -> Program | None:
@@ -263,7 +306,7 @@ async def handle_start_preinscription(
     campus_scope: str | None,
 ) -> RegistrarJourneyResult:
     """Progressive SA-82 pre-inscription flow: collect -> summarize -> confirm -> submit."""
-    if actor is None or actor.role in {"VISITOR", "guest", "anonymous"}:
+    if _is_unauthenticated_actor(actor):
         return RegistrarJourneyResult(
             registrar_intent="START_PREINSCRIPTION",
             reply_text=_login_required_reply(dialect, "START_PREINSCRIPTION"),
@@ -379,7 +422,10 @@ async def handle_start_preinscription(
         except HTTPException as exc:
             return RegistrarJourneyResult(
                 registrar_intent="START_PREINSCRIPTION",
-                reply_text=f"Impossible d'enregistrer la préinscription : {exc.detail}",
+                reply_text=(
+                    "Impossible d'enregistrer la préinscription : "
+                    f"{_extract_http_error_message(exc)}"
+                ),
                 action_prompt="UPLOAD_RELEVE",
                 suggested_actions=["Téléverser mon relevé", "Contacter un conseiller"],
                 updated_declared_facts=updated_facts,
@@ -437,7 +483,7 @@ async def handle_start_qcm(
     campus_scope: str | None,
 ) -> RegistrarJourneyResult:
     """Launch or resume the SA-87 adaptive QCM session for an authenticated candidate."""
-    if actor is None or actor.role in {"VISITOR", "guest", "anonymous"}:
+    if _is_unauthenticated_actor(actor):
         return RegistrarJourneyResult(
             registrar_intent="START_QCM",
             reply_text=_login_required_reply(dialect, "START_QCM"),
@@ -450,7 +496,7 @@ async def handle_start_qcm(
     journey = dict(updated_facts.get("registrar_journey") or {})
     journey["active_intent"] = "START_QCM"
     school_code = _infer_school_code("", updated_facts, campus_scope) or "iit"
-    qcm_id = f"qcm-{uuid.uuid4().hex[:10]}"
+    qcm_id: str | None = None
 
     if db is not None and _is_async_db_session(db):
         try:
@@ -460,8 +506,25 @@ async def handle_start_qcm(
                 payload=QcmSessionStartRequest(school_code=school_code),  # type: ignore[arg-type]
             )
             qcm_id = str(qcm_resp.session_id)
+        except HTTPException as exc:
+            return RegistrarJourneyResult(
+                registrar_intent="START_QCM",
+                reply_text=(
+                    "Impossible de démarrer le QCM pour le moment : "
+                    f"{_extract_http_error_message(exc)}"
+                ),
+                action_prompt="UPLOAD_RELEVE",
+                suggested_actions=[
+                    "Démarrer ma préinscription",
+                    "Téléverser mon relevé",
+                ],
+                updated_declared_facts=updated_facts,
+            )
         except Exception as exc:
             logger.debug("QCM session fallback in conversational handler: %s", exc)
+
+    if qcm_id is None:
+        qcm_id = f"qcm-{uuid.uuid4().hex[:10]}"
 
     journey["qcm_session_id"] = qcm_id
     updated_facts["registrar_journey"] = journey
@@ -499,7 +562,7 @@ async def handle_book_interview_slot(
     campus_scope: str | None,
 ) -> RegistrarJourneyResult:
     """SA-83 slot proposal, recap/confirmation, and atomic interview slot booking."""
-    if actor is None or actor.role in {"VISITOR", "guest", "anonymous"}:
+    if _is_unauthenticated_actor(actor):
         return RegistrarJourneyResult(
             registrar_intent="BOOK_INTERVIEW_SLOT",
             reply_text=_login_required_reply(dialect, "BOOK_INTERVIEW_SLOT"),
@@ -546,7 +609,10 @@ async def handle_book_interview_slot(
                 except HTTPException as exc:
                     return RegistrarJourneyResult(
                         registrar_intent="BOOK_INTERVIEW_SLOT",
-                        reply_text=f"Impossible de réserver ce créneau : {exc.detail}",
+                        reply_text=(
+                            "Impossible de réserver ce créneau : "
+                            f"{_extract_http_error_message(exc)}"
+                        ),
                         action_prompt="BOOK_SLOT",
                         suggested_actions=["Consulter les créneaux disponibles"],
                         updated_declared_facts=updated_facts,
@@ -556,7 +622,7 @@ async def handle_book_interview_slot(
             journey["appointment_id"] = appt_id
             updated_facts["registrar_journey"] = journey
             tool_rec = ToolCallRecord(
-                tool_name="list_available_slots_tool",
+                tool_name="book_interview_slot_tool",
                 sub_agent="1.6_Registrar",
                 permission_level="AUTH_STATE_CHANGE",
                 arguments={"slot_id": str(slot_uuid), "confirmed": True},
@@ -687,7 +753,7 @@ async def handle_reschedule_interview(
     campus_scope: str | None,
 ) -> RegistrarJourneyResult:
     """SA-83 interview rescheduling flow (enforcing max 2 reschedules, 3rd -> RH)."""
-    if actor is None or actor.role in {"VISITOR", "guest", "anonymous"}:
+    if _is_unauthenticated_actor(actor):
         return RegistrarJourneyResult(
             registrar_intent="RESCHEDULE_INTERVIEW",
             reply_text=_login_required_reply(dialect, "RESCHEDULE_INTERVIEW"),
@@ -724,8 +790,8 @@ async def handle_reschedule_interview(
             registrar_intent="RESCHEDULE_INTERVIEW",
             reply_text=(
                 "Vous avez déjà atteint la limite de **2 reports automatiques**. "
-                "Un 3ème changement est automatiquement escaladé vers notre équipe **Human RH** "
-                "qui vous accompagnera directement."
+                "Un 3ème changement nécessite l'intervention de notre équipe **Human RH** : "
+                "veuillez contacter l'équipe RH pour demander une replanification exceptionnelle."
             ),
             action_prompt="BOOK_SLOT",
             suggested_actions=["Contacter l'équipe RH"],
@@ -734,6 +800,21 @@ async def handle_reschedule_interview(
 
     cached_slots: list[dict[str, Any]] = list(journey.get("proposed_slots") or [])
     selected_slot = _extract_selected_slot(message, cached_slots)
+
+    if journey.get("awaiting_confirmation") and journey.get("pending_slot"):
+        if _CANCEL_RE.search(message):
+            journey["awaiting_confirmation"] = False
+            journey["pending_slot"] = None
+            updated_facts["registrar_journey"] = journey
+            return RegistrarJourneyResult(
+                registrar_intent="RESCHEDULE_INTERVIEW",
+                reply_text=(
+                    "Report annulé. Dites-moi si vous souhaitez choisir un autre créneau."
+                ),
+                action_prompt="BOOK_SLOT",
+                suggested_actions=["Consulter les créneaux disponibles"],
+                updated_declared_facts=updated_facts,
+            )
 
     if (
         journey.get("awaiting_confirmation")
@@ -754,7 +835,10 @@ async def handle_reschedule_interview(
             except HTTPException as exc:
                 return RegistrarJourneyResult(
                     registrar_intent="RESCHEDULE_INTERVIEW",
-                    reply_text=f"Impossible de replanifier ce rendez-vous : {exc.detail}",
+                    reply_text=(
+                        "Impossible de replanifier ce rendez-vous : "
+                        f"{_extract_http_error_message(exc)}"
+                    ),
                     action_prompt="BOOK_SLOT",
                     suggested_actions=["Consulter les créneaux disponibles"],
                     updated_declared_facts=updated_facts,
@@ -840,7 +924,14 @@ async def advance_registrar_journey(
 ) -> RegistrarJourneyResult:
     """Unified dispatcher for SA-84 1.6_Registrar conversational accompaniment."""
     facts = dict(declared_facts or {})
-    r_intent = classify_registrar_intent(message, declared_facts=facts)
+    r_intent = match_registrar_intent(message, declared_facts=facts)
+    if r_intent is None:
+        return RegistrarJourneyResult(
+            handled=False,
+            registrar_intent="START_PREINSCRIPTION",
+            reply_text="",
+            updated_declared_facts=facts,
+        )
 
     if r_intent == "RESCHEDULE_INTERVIEW":
         return await handle_reschedule_interview(

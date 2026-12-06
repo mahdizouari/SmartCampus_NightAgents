@@ -363,3 +363,135 @@ async def test_start_qcm_invokes_sa87_and_returns_book_slot_prompt(
 
 async def _async_val(val):
     return val
+
+
+@pytest.mark.asyncio
+async def test_registrar_informational_query_not_hijacked() -> None:
+    """Informational dossier/document questions must return handled=False so RAG/LLM answers."""
+    res = await registrar_journey_service.advance_registrar_journey(
+        None,
+        message="Quelles sont les pièces requises pour mon dossier ?",
+        actor=_student_actor(),
+        declared_facts={},
+    )
+    assert res.handled is False
+
+
+@pytest.mark.asyncio
+async def test_handle_start_qcm_surfaces_http_exception_without_fake_id(monkeypatch) -> None:
+    """HTTPException from start_qcm_session must never fabricate a fake qcm-... ID."""
+    from fastapi import HTTPException
+
+    class _FakeAsyncSession(AsyncSession):
+        def __init__(self) -> None:
+            pass
+
+    async def _raise_preinsc(*args, **kwargs):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "PREINSCRIPTION_REQUIRED",
+                "message": "Complétez d'abord votre préinscription.",
+            },
+        )
+
+    monkeypatch.setattr(qcm_session_service, "start_qcm_session", _raise_preinsc)
+    res = await registrar_journey_service.handle_start_qcm(
+        _FakeAsyncSession(),
+        actor=_student_actor(),
+        declared_facts={"target_school": "iit"},
+        dialect="French",
+        campus_scope="iit",
+    )
+    assert "Complétez d'abord votre préinscription." in res.reply_text
+    assert "qcm-" not in res.reply_text
+    assert res.action_prompt == "UPLOAD_RELEVE"
+
+
+def test_extract_http_error_message_formats_dict_detail() -> None:
+    from fastapi import HTTPException
+
+    exc = HTTPException(
+        status_code=409,
+        detail={"error_code": "SLOT_TAKEN", "message": "Ce créneau est déjà réservé."},
+    )
+    assert (
+        registrar_journey_service._extract_http_error_message(exc)
+        == "Ce créneau est déjà réservé."
+    )
+
+
+@pytest.mark.asyncio
+async def test_multiturn_registrar_confirmation_via_vision_supervisor() -> None:
+    """Turn 2 'Oui, je confirme' stays on 1.6_Registrar through VisionSupervisor.run_turn()."""
+    from unittest.mock import patch
+
+    from app.models.users import Candidate, CandidateProfile
+    from tests.test_orientation_journey import InMemoryJourneySession, _InMemoryRedis
+
+    fake_redis = _InMemoryRedis()
+    cand_uuid = uuid.uuid4()
+    cand_id = str(cand_uuid)
+    acc_id = str(uuid.uuid4())
+    sid = f"reg-multi-{uuid.uuid4().hex[:8]}"
+    cand = Candidate(
+        id=cand_uuid,
+        candidate_number="NAU-2026-REG",
+        email="reg@test.tn",
+        status="AUTHENTICATED",
+        school_target="iit",
+        owner="JARVIS",
+    )
+    prof = CandidateProfile(candidate_id=cand_uuid, facts={}, summary="")
+    fake_db = InMemoryJourneySession(candidates=[cand], profiles=[prof])
+
+    supervisor = VisionSupervisor()
+    with (
+        patch(
+            "app.services.llm_service.HotConversationService",
+            lambda redis_client=None, **kw: __import__(
+                "app.services.redis_service", fromlist=["HotConversationService"]
+            ).HotConversationService(redis_client=fake_redis, **kw),
+        ),
+        patch(
+            "app.services.llm_service.GuestSessionService",
+            lambda redis_client=None, **kw: __import__(
+                "app.services.redis_service", fromlist=["GuestSessionService"]
+            ).GuestSessionService(redis_client=fake_redis, **kw),
+        ),
+    ):
+        r1 = await supervisor.run_turn(
+            VisionTurnInput(
+                session_id=sid,
+                payload=ChatMessageRequest(
+                    message="Je veux soumettre ma préinscription IIT GLID"
+                ),
+                is_authenticated=True,
+                actor_role="student",
+                account_id=acc_id,
+                candidate_id=cand_id,
+                candidate_status="AUTHENTICATED",
+            ),
+            db=fake_db,  # type: ignore[arg-type]
+            redis_client=fake_redis,  # type: ignore[arg-type]
+        )
+        assert r1.response.sub_agent == "1.6_Registrar"
+        assert "confirmer" in r1.response.reply.lower()
+        assert prof.facts.get("registrar_journey", {}).get("awaiting_confirmation") is True
+
+        # Turn 2: confirmation reloaded from persisted CandidateProfile.facts
+        r2 = await supervisor.run_turn(
+            VisionTurnInput(
+                session_id=sid,
+                payload=ChatMessageRequest(message="Oui, je confirme"),
+                is_authenticated=True,
+                actor_role="student",
+                account_id=acc_id,
+                candidate_id=cand_id,
+                candidate_status="AUTHENTICATED",
+            ),
+            db=fake_db,  # type: ignore[arg-type]
+            redis_client=fake_redis,  # type: ignore[arg-type]
+        )
+        assert r2.response.sub_agent == "1.6_Registrar"
+        assert r2.response.candidate_status == "PREINSCRIBED"
