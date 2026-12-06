@@ -312,6 +312,28 @@ def _resolve_specialty(extraction: BacTranscriptExtractionResult) -> str | None:
     return candidate_spec.strip()[:128]
 
 
+async def validate_transcript_vs_preinscription(
+    candidate_id: UUID,
+    declared_payload: dict[str, object] | object,
+    db: AsyncSession,
+    *,
+    actor_id: str | None = None,
+    persist: bool = True,
+):
+    """Re-export Bonus-S2-3 coherence validator from preinscription_service."""
+    from app.services.preinscription_service import (
+        validate_transcript_vs_preinscription as _validate,
+    )
+
+    return await _validate(
+        candidate_id,
+        declared_payload,
+        db,
+        actor_id=actor_id,
+        persist=persist,
+    )
+
+
 def _resolve_entry_source(
     *,
     actor_role: str,

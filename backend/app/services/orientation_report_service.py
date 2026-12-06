@@ -598,6 +598,7 @@ def _build_interview_talking_points_and_flags(
     grades: list[GradeComparisonItem],
     evaluation: EligibilityEvaluationResponse,
     qcm: QcmBriefSummary,
+    coherence_report: dict[str, Any] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Generate objective, zero-hallucination interview prompts & decision-support flags."""
     points: list[str] = []
@@ -625,6 +626,15 @@ def _build_interview_talking_points_and_flags(
             points.append(
                 f"Contrôler visuellement sur le relevé original les champs signalés ({fields_str})."
             )
+    if isinstance(coherence_report, dict) and coherence_report.get("requires_rh_review"):
+        if "VLM_MISMATCH_RH" not in flags:
+            flags.append("VLM_MISMATCH_RH")
+        flags.append("PREINSCRIPTION_COHERENCE_MISMATCH_RH")
+        reasons = coherence_report.get("discrepancy_reasons") or []
+        detail = " ; ".join(str(r) for r in reasons[:2]) if reasons else "écart déclaré vs VLM"
+        points.append(
+            f"Alerte cohérence préinscription vs relevé VLM (MISMATCH_RH) : {detail}."
+        )
 
     # 2. Eligibility status & borderline rules
     if evaluation.overall_status == "CONDITIONAL_REVIEW":
@@ -1034,12 +1044,18 @@ async def generate_executive_candidate_brief(
     )
     evaluation = await elig_svc.evaluate_eligibility_and_compatibility(db, eval_req)
 
+    coherence_data = (
+        profile.facts.get("coherence_report")
+        if (profile and isinstance(profile.facts, dict))
+        else None
+    )
     talking_points, flags = _build_interview_talking_points_and_flags(
         profile=academic,
         vlm=vlm_summary,
         grades=grade_comparisons,
         evaluation=evaluation,
         qcm=qcm_summary,
+        coherence_report=coherence_data if isinstance(coherence_data, dict) else None,
     )
 
     target_school_upper: SchoolCodeUpper | None = (
@@ -1195,12 +1211,18 @@ async def _build_responsable_dossier_item(
     else:
         academic = _build_academic_profile_snapshot(profile, transcript_doc)
         grade_comparisons = _build_grade_comparisons(bundle["db_grades"], transcript_doc)
+        coherence_data = (
+            profile.facts.get("coherence_report")
+            if (profile and isinstance(profile.facts, dict))
+            else None
+        )
         talking_points, flags = _build_interview_talking_points_and_flags(
             profile=academic,
             vlm=vlm_summary,
             grades=grade_comparisons,
             evaluation=evaluation,
             qcm=qcm_summary,
+            coherence_report=coherence_data if isinstance(coherence_data, dict) else None,
         )
         brief_summary = _render_executive_brief_markdown(
             candidate_number=candidate.candidate_number,
