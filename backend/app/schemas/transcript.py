@@ -1,4 +1,4 @@
-"""Pydantic v2 schemas for VLM Baccalaureate & University transcript extraction (Bonus-1 / SA-42).
+"""Pydantic v2 schemas for VLM Bac & University transcript extraction (Bonus-1 & Bonus-S2-1).
 
 Designed for direct handoff to Bonus-2 PostgreSQL persistence:
   - core.document (RELEVE_BAC | RELEVE_UNIVERSITAIRE, ocr_json, min_confidence, verification_status)
@@ -15,6 +15,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 DocumentType = Literal["RELEVE_BAC", "RELEVE_UNIVERSITAIRE"]
 
 DiplomaStage = Literal["BAC", "L1", "L2", "L3", "PREPA_1", "PREPA_2", "M1", "OTHER"]
+
+DiplomaCategory = Literal["BAC", "LICENCE", "DUT", "PREPA", "MASTER", "OTHER"]
+
+TranscriptHint = Literal["auto", "bac", "university"]
+
+SemesterCode = Literal["S1", "S2", "S3", "S4", "S5", "S6", "ANNUAL"]
 
 BacSection = Literal[
     "Mathématiques",
@@ -36,14 +42,39 @@ class ExtractedSubjectGrade(BaseModel):
     """Single subject / UE grade row extracted from a Tunisian Bac or University transcript."""
 
     name: str = Field(..., min_length=1, max_length=128)
+    normalized_subject: str | None = Field(default=None, max_length=64)
+    semester: SemesterCode | None = None
     grade: float = Field(..., ge=0.0, le=20.0)
     grade_scale: float = Field(default=20.0, gt=0.0)
     coefficient: float = Field(..., gt=0.0, le=30.0)
     weighted_points: float | None = Field(default=None, ge=0.0)
     credits_acquired: float | None = Field(default=None, ge=0.0, le=60.0)
+    credits_possible: float | None = Field(default=None, ge=0.0, le=60.0)
+    session_used: TranscriptSessionType | None = None
     is_optional: bool = False
     confidence: float = Field(..., ge=0.0, le=1.0)
     needs_confirmation: bool = False
+
+
+class SemesterAverageSummary(BaseModel):
+    """Semester-level average and ECTS progress for university transcripts (L1–L3 / Prépa)."""
+
+    semester: SemesterCode
+    average: float = Field(..., ge=0.0, le=20.0)
+    credits_acquired: float | None = Field(default=None, ge=0.0, le=60.0)
+    credits_possible: float | None = Field(default=None, ge=0.0, le=60.0)
+
+
+class EctsValidationSummary(BaseModel):
+    """ECTS credit bounds (0–180) and cross-sum validation summary for university transcripts."""
+
+    credits_acquired: float | None = Field(default=None, ge=0.0, le=180.0)
+    credits_total: float | None = Field(default=None, ge=0.0, le=180.0)
+    expected_max_credits: float = Field(default=180.0, ge=0.0, le=180.0)
+    sum_of_subject_credits: float | None = Field(default=None, ge=0.0, le=180.0)
+    is_valid: bool = True
+    discrepancy_detected: bool = False
+    validation_notes: list[str] = Field(default_factory=list)
 
 
 class TranscriptFieldConfidence(BaseModel):
@@ -54,13 +85,17 @@ class TranscriptFieldConfidence(BaseModel):
     general_average: float = Field(..., ge=0.0, le=1.0)
     student_name: float | None = Field(default=None, ge=0.0, le=1.0)
     institution: float | None = Field(default=None, ge=0.0, le=1.0)
+    diploma_stage: float | None = Field(default=None, ge=0.0, le=1.0)
+    program_title: float | None = Field(default=None, ge=0.0, le=1.0)
+    credits_acquired: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class BacTranscriptExtractionResult(BaseModel):
-    """Structured JSON output of VISION 1.4_Reader for Bonus-1 -> Bonus-2 integration."""
+    """Structured JSON output of VISION 1.4_Reader for Bac & University transcripts."""
 
     document_type: DocumentType = "RELEVE_BAC"
     diploma_stage: DiplomaStage = "BAC"
+    diploma_category: DiplomaCategory | None = None
     bac_section: BacSection | None = "Autre"
     program_title: str | None = Field(default=None, max_length=256)
     session_year: str | None = Field(default=None, max_length=32)
@@ -73,7 +108,12 @@ class BacTranscriptExtractionResult(BaseModel):
     declared_average: float | None = Field(default=None, ge=0.0, le=20.0)
     average_discrepancy: float | None = Field(default=None, ge=0.0)
     discrepancy_detected: bool = False
+    semester_averages: list[SemesterAverageSummary] = Field(default_factory=list)
     credits_acquired: float | None = Field(default=None, ge=0.0, le=180.0)
+    credits_total: float | None = Field(default=None, ge=0.0, le=180.0)
+    ects_validation: EctsValidationSummary | None = None
+    key_technical_modules: list[str] = Field(default_factory=list)
+    pii_redacted: bool = True
     mention: str | None = Field(default=None, max_length=32)
     jury_decision: str | None = Field(default=None, max_length=64)
     subjects: list[ExtractedSubjectGrade] = Field(default_factory=list)
@@ -90,6 +130,10 @@ class BacTranscriptExtractionResult(BaseModel):
     file_size_bytes: int = Field(..., gt=0)
     latency_ms: int = Field(..., ge=1)
     warnings: list[str] = Field(default_factory=list)
+
+
+TranscriptExtractionResult = BacTranscriptExtractionResult
+UniversityTranscriptExtractionResult = BacTranscriptExtractionResult
 
 
 class VlmHealthResponse(BaseModel):

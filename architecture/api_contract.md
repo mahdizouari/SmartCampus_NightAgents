@@ -469,12 +469,14 @@ export type SourceCitation = Citation;
 
 ### Module 4 : Extraction VLM des Relevés & Préinscription (`/documents`, `/enrolment`)
 
-#### 4.1 Endpoints VLM Actifs (`Bonus-1` & `Bonus-2` — `backend/app/api/v1/endpoints/documents.py`)
+#### 4.1 Endpoints VLM Actifs (`Bonus-1`, `Bonus-2` & `Bonus-S2-1` — `backend/app/api/v1/endpoints/documents.py`)
 * **Contrôle d'accès :** Exige `Authorization: Bearer <JWT>` (`role` dans `candidate`, `candidat`, `student` — restreints à leur propre `candidate_id` — ou personnel `responsable`, `rh`, `admin`). Rejette tout `VISITOR` avec `401 Unauthorized`.
-* **`GET /documents/vlm/health` :** Retourne l'état du VLM local Ollama (`VLM_PROVIDER=ollama`, `VLM_MODEL=qwen2.5vl:7b`), la taille max (`10 Mo`) et les MIME supportés (`PNG`, `JPEG`, `WEBP`, `PDF`).
-* **`POST /documents/extract-bac-transcript` (`multipart/form-data`) :** Extrait un relevé du Bac tunisien (`RELEVE_BAC`) ou universitaire de Licence (`RELEVE_UNIVERSITAIRE`) en `BacTranscriptExtractionResult` (masquage INPDP `student_name: null`, recalcul pondéré et drapeaux `< 0.85`).
-* **`POST /documents/extract-and-sync-transcript` (`multipart/form-data`) :** Exécute en un seul appel l'extraction VLM (`qwen2.5vl:7b`) **et** la persistance PostgreSQL (`core.document`, `core.candidate_profile`, `core.declared_grades`, `core.audit_log`).
-* **`POST /documents/sync-transcript-profile` (`application/json`) :** Persiste ou confirme (`confirmed_by_student: true`) un `BacTranscriptExtractionResult` existant (`CONFIRMED_BY_STUDENT`, sans jamais écraser un drapeau `MISMATCH_RH`).
+* **`GET /documents/vlm/health` :** Retourne l'état du VLM local Ollama (`VLM_PROVIDER=ollama`, `VLM_MODEL=qwen2.5vl:7b`) ou compatible OpenAI (ex. Groq `qwen/qwen3.8-27b`), la taille max (`10 Mo`) et les MIME supportés (`PNG`, `JPEG`, `WEBP`, `PDF`).
+* **`POST /documents/extract-bac-transcript` (`multipart/form-data`) :** Extrait un relevé du Bac tunisien (`RELEVE_BAC`) ou universitaire auto-détecté (`RELEVE_UNIVERSITAIRE`) en `BacTranscriptExtractionResult` (masquage INPDP `student_name: null`, recalcul pondéré et drapeaux `< 0.85`).
+* **`POST /documents/extract-university-transcript` (`multipart/form-data`, `Bonus-S2-1`) :** Spécialisé pour les relevés universitaires (`Licence L1–L3`, `DUT`, `Cycle Préparatoire`, `Master M1`) requis pour les passerelles Bac+3 IIT et Master ISB — extrait `diploma_stage`, `diploma_category`, `program_title`, `credits_acquired`/`credits_total` avec validation ECTS (`0–180`), `semester_averages` (`S1`/`S2`), `key_technical_modules` et normalisation des matières universitaires (`Algorithmique`, `Bases de données`, `Réseaux`, `Mathématiques`, `Gestion`, `Comptabilité`, `Big Data & IA`, `Stage / PFE`, etc.) sous protection INPDP (`pii_redacted: true`, `student_name: null`).
+* **`POST /documents/extract-transcript` (`multipart/form-data`, `Bonus-S2-1`) :** Endpoint unifié prenant en charge Bac et relevés universitaires via `transcript_type` (`auto | bac | university`) et `expected_stage` optionnel, avec parseur PDF numérique hors-ligne auto-détectant Bac vs Université.
+* **`POST /documents/extract-and-sync-transcript` (`multipart/form-data`) :** Exécute en un seul appel l'extraction VLM (`transcript_type: auto | bac | university`) **et** la persistance PostgreSQL (`core.document`, `core.candidate_profile`, `core.declared_grades`, `core.audit_log`).
+* **`POST /documents/sync-transcript-profile` (`application/json`) :** Persiste ou confirme (`confirmed_by_student: true`) un `BacTranscriptExtractionResult` existant (`CONFIRMED_BY_STUDENT`, sans jamais écraser un drapeau `MISMATCH_RH` ou une anomalie ECTS).
 * **`GET /documents/my-transcript-profile` :** Restitue le profil académique synchronisé, les documents VLM, les notes persistées et les drapeaux `low_confidence_fields`.
 
 * **Response `200 OK` (`TranscriptProfileSyncResponse` sur `/documents/extract-and-sync-transcript`) :**
