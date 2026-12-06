@@ -110,6 +110,50 @@ def _build_low_confidence_flags(
                     ),
                 )
             )
+    else:
+        if fc.diploma_stage is not None and fc.diploma_stage < threshold:
+            flags.append(
+                LowConfidenceFlag(
+                    field="diploma_stage",
+                    value=extraction.diploma_stage,
+                    confidence=fc.diploma_stage,
+                    threshold=threshold,
+                    reason="Niveau universitaire (L1–L3 / Prépa) incertain ; confirmation requise.",
+                )
+            )
+        if fc.program_title is not None and fc.program_title < threshold:
+            flags.append(
+                LowConfidenceFlag(
+                    field="program_title",
+                    value=extraction.program_title,
+                    confidence=fc.program_title,
+                    threshold=threshold,
+                    reason="Intitulé du diplôme universitaire incertain ; confirmation requise.",
+                )
+            )
+        if fc.credits_acquired is not None and fc.credits_acquired < threshold:
+            flags.append(
+                LowConfidenceFlag(
+                    field="credits_acquired",
+                    value=extraction.credits_acquired,
+                    confidence=fc.credits_acquired,
+                    threshold=threshold,
+                    reason="Nombre de crédits ECTS acquis incertain ; confirmation requise.",
+                )
+            )
+        if extraction.ects_validation and extraction.ects_validation.discrepancy_detected:
+            flags.append(
+                LowConfidenceFlag(
+                    field="ects_validation",
+                    value=extraction.credits_acquired,
+                    confidence=fc.credits_acquired or extraction.min_confidence,
+                    threshold=threshold,
+                    reason=(
+                        "Incohérence ECTS détectée (plage 0–180 ou somme des UE) ; "
+                        "vérification RH / candidat obligatoire."
+                    ),
+                )
+            )
 
     if fc.session_year < threshold or not extraction.session_year:
         flags.append(
@@ -352,6 +396,7 @@ async def sync_transcript_to_profile(
         "last_document_id": str(document.id),
         "document_type": extraction.document_type,
         "diploma_stage": extraction.diploma_stage,
+        "diploma_category": extraction.diploma_category,
         "bac_section": extraction.bac_section,
         "program_title": extraction.program_title,
         "session_year": extraction.session_year,
@@ -362,7 +407,16 @@ async def sync_transcript_to_profile(
         "calculated_average": extraction.calculated_average,
         "average_discrepancy": extraction.average_discrepancy,
         "discrepancy_detected": extraction.discrepancy_detected,
+        "semester_averages": [s.model_dump(mode="json") for s in extraction.semester_averages],
         "credits_acquired": extraction.credits_acquired,
+        "credits_total": extraction.credits_total,
+        "ects_validation": (
+            extraction.ects_validation.model_dump(mode="json")
+            if extraction.ects_validation is not None
+            else None
+        ),
+        "key_technical_modules": extraction.key_technical_modules,
+        "pii_redacted": extraction.pii_redacted,
         "mention": extraction.mention,
         "jury_decision": extraction.jury_decision,
         "min_confidence": extraction.min_confidence,

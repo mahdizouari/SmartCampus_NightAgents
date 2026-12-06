@@ -1,4 +1,4 @@
-"""VISION 1.4_Reader — Transcript VLM Extraction & PostgreSQL Profile Sync (Bonus-1 & Bonus-2)."""
+"""VISION 1.4_Reader — Transcript VLM Extraction & Profile Sync (Bonus-1, Bonus-2 & Bonus-S2-1)."""
 
 from uuid import UUID
 
@@ -11,6 +11,7 @@ from app.core.deps import CurrentActor, require_roles
 from app.schemas.transcript import (
     BacTranscriptExtractionResult,
     CandidateTranscriptProfileResponse,
+    TranscriptHint,
     TranscriptProfileSyncRequest,
     TranscriptProfileSyncResponse,
     VlmHealthResponse,
@@ -60,6 +61,82 @@ async def extract_bac_transcript_endpoint(
 
 
 @router.post(
+    "/extract-university-transcript",
+    response_model=BacTranscriptExtractionResult,
+    status_code=status.HTTP_200_OK,
+    summary="Extract Tunisian university transcript (L1–L3 / DUT / Prépa) with ECTS validation",
+)
+async def extract_university_transcript_endpoint(
+    file: UploadFile = File(
+        ...,
+        description=(
+            "University transcript (Licence L1–L3, DUT, Prépa, Master — "
+            "PNG, JPEG, WEBP, or PDF, max 10 MB)"
+        ),
+    ),
+    declared_average: float | None = Form(
+        default=None,
+        ge=0.0,
+        le=20.0,
+        description="Optional candidate declared annual average to cross-check for discrepancies",
+    ),
+    expected_stage: str | None = Form(
+        default=None,
+        max_length=32,
+        description="Optional expected stage hint (L1, L2, L3, DUT, PREPA, PREPA_1, PREPA_2, M1)",
+    ),
+    _actor: CurrentActor = Depends(require_roles("student", "rh", "responsable", "admin")),
+) -> BacTranscriptExtractionResult:
+    raw_bytes = await file.read(settings.VLM_MAX_FILE_SIZE_BYTES + 1)
+    return await svc.extract_university_transcript(
+        raw_bytes,
+        file_name=file.filename or "university_transcript",
+        declared_content_type=file.content_type,
+        declared_average=declared_average,
+        expected_stage=expected_stage,
+    )
+
+
+@router.post(
+    "/extract-transcript",
+    response_model=BacTranscriptExtractionResult,
+    status_code=status.HTTP_200_OK,
+    summary="Unified VLM transcript extraction handling both Bac and University (L1–L3 / Prépa)",
+)
+async def extract_unified_transcript_endpoint(
+    file: UploadFile = File(
+        ...,
+        description="Tunisian Bac or University transcript (PNG, JPEG, WEBP, or PDF, max 10 MB)",
+    ),
+    transcript_type: TranscriptHint = Form(
+        default="auto",
+        description="Transcript detection mode: auto, bac, or university",
+    ),
+    declared_average: float | None = Form(
+        default=None,
+        ge=0.0,
+        le=20.0,
+        description="Optional candidate declared average to cross-check for discrepancies",
+    ),
+    expected_stage: str | None = Form(
+        default=None,
+        max_length=32,
+        description="Optional expected university stage hint (L1, L2, L3, DUT, PREPA, M1)",
+    ),
+    _actor: CurrentActor = Depends(require_roles("student", "rh", "responsable", "admin")),
+) -> BacTranscriptExtractionResult:
+    raw_bytes = await file.read(settings.VLM_MAX_FILE_SIZE_BYTES + 1)
+    return await svc.extract_transcript(
+        raw_bytes,
+        file_name=file.filename or "transcript",
+        declared_content_type=file.content_type,
+        declared_average=declared_average,
+        transcript_hint=transcript_type,
+        expected_stage=expected_stage,
+    )
+
+
+@router.post(
     "/sync-transcript-profile",
     response_model=TranscriptProfileSyncResponse,
     status_code=status.HTTP_200_OK,
@@ -98,15 +175,26 @@ async def extract_and_sync_transcript_endpoint(
         default=False,
         description="Whether extracted values are already confirmed by the candidate",
     ),
+    transcript_type: TranscriptHint = Form(
+        default="auto",
+        description="Transcript detection mode: auto, bac, or university",
+    ),
+    expected_stage: str | None = Form(
+        default=None,
+        max_length=32,
+        description="Optional expected university stage hint (L1, L2, L3, DUT, PREPA, M1)",
+    ),
     actor: CurrentActor = Depends(require_roles("student", "rh", "responsable", "admin")),
     db: AsyncSession = Depends(get_db),
 ) -> TranscriptProfileSyncResponse:
     raw_bytes = await file.read(settings.VLM_MAX_FILE_SIZE_BYTES + 1)
-    extraction = await svc.extract_bac_transcript(
+    extraction = await svc.extract_transcript(
         raw_bytes,
         file_name=file.filename or "transcript",
         declared_content_type=file.content_type,
         declared_average=declared_average,
+        transcript_hint=transcript_type,
+        expected_stage=expected_stage,
     )
     sync_request = TranscriptProfileSyncRequest(
         extraction=extraction,
