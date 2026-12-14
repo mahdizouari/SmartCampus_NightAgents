@@ -101,7 +101,7 @@
       "error_message": null
     }
   ],
-  "recommended_vision_model": "aya-expanse:8b",
+  "recommended_vision_model": "qwen3:8b",
   "recommended_jarvis_model": "qwen2.5:7b-instruct",
   "markdown_comparison_table": "| Modèle Candidat | Rôle Attribué | Statut | Note Globale (/100) | FR | Fusha | Derja | Arabizi | Pièges | Latence p50 | Latence p95 | Coût / 1k | Décision SA-36 |\n| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |\n| `aya-expanse:8b` (Aya Expanse 8B (CC-BY-NC-4.0)) | VISION Supervisor | Pending live Ollama/Colab run | Pending | - | - | - | - | - | - | - | $0.0000 | **Selected Primary (VISION)** |\n| `qwen3:8b` (Qwen3 8B (Apache 2.0)) | JARVIS & VISION Co-Finalist | Pending live Ollama/Colab run | Pending | - | - | - | - | - | - | - | $0.0000 | **Selected Co-Finalist (JARVIS / VISION)** |\n| `qwen2.5:7b-instruct` (Qwen2.5 7B Instruct (Apache 2.0)) | JARVIS Scheduler | Pending live Ollama/Colab run | Pending | - | - | - | - | - | - | - | $0.0000 | **Selected (JARVIS)** |\n| `gemma2:9b` (Gemma 2 9B IT) | ALTERNATIVE | Pending live Ollama/Colab run | Pending | - | - | - | - | - | - | - | $0.0000 | Benchmark Alternative |"
 }

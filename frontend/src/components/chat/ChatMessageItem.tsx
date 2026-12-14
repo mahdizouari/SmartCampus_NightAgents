@@ -153,6 +153,30 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
               </span>
             )}
             <span className="text-slate-500">{message.timestamp}</span>
+            {message.modelUsed && (
+              <span
+                title={`Provider: ${message.provider || 'unknown'} | Model/Source: ${message.modelUsed}`}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-mono border ${
+                  (message.provider === 'ollama' || message.provider === 'openai_compatible') &&
+                  !message.modelUsed.includes('fallback') &&
+                  !message.modelUsed.includes('guard') &&
+                  !message.modelUsed.includes('deterministic') &&
+                  !message.modelUsed.includes('sa79') &&
+                  !message.modelUsed.includes('mock')
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                {(message.provider === 'ollama' || message.provider === 'openai_compatible') &&
+                !message.modelUsed.includes('fallback') &&
+                !message.modelUsed.includes('guard') &&
+                !message.modelUsed.includes('deterministic') &&
+                !message.modelUsed.includes('sa79') &&
+                !message.modelUsed.includes('mock')
+                  ? `LLM · ${message.modelUsed}`
+                  : `Template · ${message.modelUsed}`}
+              </span>
+            )}
           </div>
 
           {/* Editorial Light-Mode Bubble */}

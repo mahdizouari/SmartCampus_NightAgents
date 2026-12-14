@@ -46,6 +46,7 @@ _ACADEMIC_NUMBER_PROTECT_RE = re.compile(
 MULTI_WORD_ARABIZI_LEXICON: dict[str, tuple[str, str]] = {
     "men ghir": ("sans", "من غير"),
     "min ghir": ("sans", "من غير"),
+    "el kol": ("tous", "الكل"),
 }
 
 # Core dictionary mapping common Tunisian Arabizi tokens to structured French expressions
@@ -139,7 +140,24 @@ ARABIZI_TO_FRENCH_LEXICON: dict[str, str] = {
     "khater": "parce que",
     "w": "et",
     "wala": "ou",
+    "wela": "ou",
     "walla": "ou",
+    "behi": "d'accord",
+    "esma3ni": "écoutez-moi",
+    "esmaani": "écoutez-moi",
+    "isma3ni": "écoutez-moi",
+    "famechi": "y a-t-il",
+    "fammachi": "y a-t-il",
+    "famech": "y a-t-il",
+    "tarali": "pouvez-vous me dire",
+    "chfama": "qu'y a-t-il",
+    "chfamma": "qu'y a-t-il",
+    "ghalet": "faux",
+    "5alet": "faux",
+    "nsit": "vous avez oublié",
+    "na9es": "incomplet",
+    "mouch": "ne pas",
+    "mech": "ne pas",
     "tawa": "actuellement",
     "taw": "maintenant",
     "3andi": "j'ai",
@@ -343,6 +361,17 @@ def normalize_arabizi_to_french(text: str) -> ArabiziNormalizationResult:
         normalized_french = normalized_french.replace(ph_key, real_val)
         transliterated = transliterated.replace(ph_key, real_val)
 
+    if has_arabizi:
+        normalized_french = re.sub(
+            r"\bcycle\s+ing\b", "cycle ingénieur", normalized_french, flags=re.IGNORECASE
+        )
+        normalized_french = re.sub(
+            r"\bf\b(?=\s+(?:iit|isb|isa|sfax|tunis))",
+            "à",
+            normalized_french,
+            flags=re.IGNORECASE,
+        )
+
     return ArabiziNormalizationResult(
         original_text=text,
         is_arabizi=has_arabizi,
@@ -392,6 +421,7 @@ DERJA_ARABIZI_RAG_ACADEMIC_MAP: dict[str, tuple[str, ...]] = {
     "معاليم": ("frais de scolarité", "frais", "scolarité", "tarifs"),
     "مصاريف": ("frais de scolarité", "frais", "scolarité", "tarifs"),
     "سوم": ("frais de scolarité", "frais", "scolarité", "tarifs"),
+    "فراي": ("frais de scolarité", "frais", "scolarité", "tarifs"),
     "m3alim": ("frais de scolarité", "frais", "scolarité", "tarifs"),
     "ma3alim": ("frais de scolarité", "frais", "scolarité", "tarifs"),
     # Conditions d'admission & inscription
@@ -456,9 +486,14 @@ DERJA_ARABIZI_RAG_ACADEMIC_MAP: dict[str, tuple[str, ...]] = {
     "داتا": ("data science", "sdia", "informatique"),
     "شبكات": ("réseaux", "sécurité", "arsi"),
     "سيبراني": ("cybersécurité", "sécurité", "arsi"),
-    "عمارة": ("architecture",),
-    "معمارية": ("architecture",),
-    "ارشيتكتور": ("architecture",),
+    "عمارة": ("architecture", "ISA"),
+    "معمارية": ("architecture", "ISA", "Cycle Architecture"),
+    "ارشيتكتور": ("architecture", "ISA"),
+    "archi": ("architecture", "ISA", "Cycle Architecture"),
+    "amakhir": ("comparaison", "différence", "programmes"),
+    "a7sen": ("comparaison", "différence", "programmes"),
+    "ahsen": ("comparaison", "différence", "programmes"),
+    "اماخير": ("comparaison", "différence", "programmes"),
     "تسيير": ("gestion", "management", "business"),
     "بيزنس": ("business", "management"),
     "مالية": ("finance",),
@@ -507,6 +542,39 @@ _DERJA_ARABIC_CUES: frozenset[str] = frozenset(
 _ARABIC_CHAR_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D3]")
 _RAG_TOKEN_RE = re.compile(r"[A-Za-z0-9\u00C0-\u024F\u0621-\u064A\u0671-\u06D3+]+", re.UNICODE)
 _ARABIC_PREFIXES: tuple[str, ...] = ("وال", "بال", "فال", "لل", "ال", "ب", "و", "ل")
+
+
+_ACADEMIC_PHRASE_EXPANSIONS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (
+        re.compile(
+            r"(?:الهندسة\s+الإعلامية|هندسة\s+إعلامية|g[ée]nie\s+info(?:rmatique)?|"
+            r"\binfo\b(?=.*\b(?:nagra|na9ra|fili[èe]re|cycle|frais|iit|bac)\b)|"
+            r"\b(?:nagra|na9ra|fili[èe]re|cycle|frais|iit)\b.*\binfo\b)",
+            re.IGNORECASE,
+        ),
+        ("Cycle Ingénieur", "Génie Informatique", "GLID", "ARSI", "SDIA", "IIT"),
+    ),
+    (
+        re.compile(r"(?:الهندسة\s+المعمارية|هندسة\s+معمارية|\barchi(?:tecture)?\b)", re.IGNORECASE),
+        ("Architecture", "ISA", "Cycle Architecture"),
+    ),
+    (
+        re.compile(r"(?:معاليم\s+الدراسة|مصاريف\s+الدراسة|سوم\s+القراية|فراي)", re.IGNORECASE),
+        ("frais de scolarité", "tarifs", "inscription"),
+    ),
+    (
+        re.compile(r"(?:بريبا|التحضيري)", re.IGNORECASE),
+        ("Classes Préparatoires Intégrées", "Prépa", "IIT"),
+    ),
+    (
+        re.compile(r"(?:شروط\s+القبول|معدل\s+القبول)", re.IGNORECASE),
+        ("conditions", "admission", "prérequis", "moyenne"),
+    ),
+    (
+        re.compile(r"(?:اماخير|amakhir|ama\s+ahsen|\ba7sen\b)", re.IGNORECASE),
+        ("comparaison", "différence", "programmes"),
+    ),
+)
 
 
 def _normalize_alef(token: str) -> str:
@@ -579,7 +647,7 @@ def expand_dialect_query_for_rag(query: str) -> DialectQueryExpansion:
             seen_acronyms.add(ent_key)
             preserved_acronyms.append(ent)
 
-    # 2. Run Arabizi normalizer
+    # 2. Run Arabizi normalizer & phrase-level academic expansions
     arabizi_res = normalize_arabizi_to_french(cleaned)
     has_arabic_script = bool(_ARABIC_CHAR_RE.search(cleaned))
 
@@ -587,6 +655,14 @@ def expand_dialect_query_for_rag(query: str) -> DialectQueryExpansion:
     has_derja_arabic = False
     canonical_terms: list[str] = []
     seen_canonical: set[str] = set()
+
+    for phrase_re, phrase_terms in _ACADEMIC_PHRASE_EXPANSIONS:
+        if phrase_re.search(cleaned):
+            for fr_term in phrase_terms:
+                key = fr_term.lower()
+                if key not in seen_canonical:
+                    seen_canonical.add(key)
+                    canonical_terms.append(fr_term)
 
     for tok in raw_tokens:
         norm_tok = _normalize_alef(tok.lower())

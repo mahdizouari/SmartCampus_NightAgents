@@ -1,9 +1,11 @@
 """VISION dialogue and LLM backend connection REST endpoints (SA-36)."""
 
 import asyncio
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Request, Response, status
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -79,6 +81,69 @@ async def post_chat_message(
         actor_role=actor_role,
         school_scope=school_scope,
         db=db,
+    )
+
+
+@router.post(
+    "/stream",
+    status_code=status.HTTP_200_OK,
+    summary="Stream VISION / LLM reply word-by-word via Server-Sent Events (SSE)",
+)
+async def post_chat_stream(
+    payload: ChatMessageRequest,
+    request: Request,
+    response: Response,
+    x_session_id: str | None = Header(default=None, alias="X-Session-ID"),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_optional_bearer),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    is_authenticated = False
+    account_id: str | None = None
+    candidate_id: str | None = None
+    school_scope: str | None = None
+    actor_role = "guest"
+
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        claims = decode_hs256_jwt(credentials.credentials, expected_type="access")
+        is_authenticated = True
+        account_id = str(claims["sub"])
+        raw_cand_id = claims.get("candidate_id")
+        candidate_id = str(raw_cand_id) if raw_cand_id else None
+        raw_scope = claims.get("school_scope")
+        school_scope = str(raw_scope).strip().lower() if raw_scope else None
+        actor_role = str(claims.get("role") or "student").lower()
+    else:
+        await enforce_guest_chat_rate_limit(request, response)
+
+    resolved_session_id = (
+        (candidate_id or account_id) if is_authenticated else (payload.session_id or x_session_id)
+    )
+
+    async def event_generator():
+        try:
+            async for evt in svc.stream_chat_reply(
+                payload,
+                session_id=resolved_session_id,
+                candidate_id=candidate_id,
+                account_id=account_id,
+                is_authenticated=is_authenticated,
+                actor_role=actor_role,
+                school_scope=school_scope,
+                db=db,
+            ):
+                yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            err_evt = {"type": "error", "detail": str(exc)}
+            yield f"data: {json.dumps(err_evt, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

@@ -1,8 +1,11 @@
 """Async LLM provider connection, VISION prompt engineering, and dialect routing (SA-36 & SA-34)."""
 
+import asyncio
+import json
 import logging
 import math
 import re
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
 import httpx
@@ -74,6 +77,27 @@ VISION_SYSTEM_PROMPT = (
     "NEVER answer or give suggestions for the off-topic request."
 )
 
+
+def _get_vision_system_prompt() -> str:
+    """Return active VISION system prompt aligned with `LLM_FORCE_FRENCH_OUTPUT`."""
+    if not settings.LLM_FORCE_FRENCH_OUTPUT:
+        return VISION_SYSTEM_PROMPT
+    prompt = VISION_SYSTEM_PROMPT.replace(
+        "1. Multilingualism: Always reply in the exact language or register used by the Visitor "
+        "or Candidate (French, Modern Standard Arabic / Fusha, Tunisian Derja in Arabic script, or "
+        "natural Tunisian Derja / Arabizi for Arabizi and FR-TN code-switching queries). "
+        "NEVER reply in Classical/Modern Standard Arabic (Fusha) to a Derja or Arabizi message.",
+        "1. Output Language (Locked V3 Policy): Understand French, Modern Standard Arabic / Fusha, "
+        "Tunisian Derja in Arabic script, Tunisian Arabizi, and English on input, but ALWAYS "
+        "reply ONLY in clear, formal, professional French. NEVER reply in Arabic script, "
+        "Arabizi, or English.",
+    )
+    prompt = prompt.replace(
+        "in 1-2 sentences in the Visitor's or Candidate's language",
+        "in 1-2 concise sentences in clear, formal French",
+    )
+    return prompt
+
 FRENCH_REFORMULATION_FALLBACK_ARABIZI = (
     "Samahni, ma fhemtech bethabt chnowa t7eb ta3ref (el message fih abréviations walla "
     "manque de précision). Tnajem t3awed tektbli sou2elek bel français clair, mathalan : "
@@ -101,6 +125,12 @@ LOW_CONFIDENCE_THRESHOLD = 0.45
 _ARABIC_SCRIPT_RE = re.compile(r"[\u0600-\u06FF]")
 _ARABIC_WORD_RE = re.compile(r"[\u0600-\u06FF]+")
 _LATIN_WORD_RE = re.compile(r"[A-Za-z0-9']+")
+_USER_CORRECTION_RE = re.compile(
+    r"\b(faux|ghalet|5alet|wrong|erreur|incorrect|oubli[ée]|nsit|na9es|incomplet|"
+    r"pas\s+complet|pas\s+tout|manque|mouch\s+s7i7|mech\s+s7i7|non\s*,|"
+    r"tu\s+te\s+trompes|t['’]as\s+oubli[ée]|toutes\s+les)\b",
+    re.IGNORECASE,
+)
 
 _ARABIZI_TOKEN_RE = re.compile(
     r"\b("
@@ -158,7 +188,8 @@ _DOMAIN_ANCHOR_RE = re.compile(
     r"criminologie|agricole|vétérinaire|veterinaire|permis de conduire|erasmus|إيراسموس|"
     r"attestation officielle|وثائق|أوراق|papiers|documents|débouchés|الآفاق|spécialité|filière|"
     r"اختصاص|شعبة|فروع|توجيه|orient|recommand|compar|الفرق|حاير|n5ayar|"
-    r"bourse|منحة|nabda|نبدا|commencer|frais|tarif|9adech|قداش)",
+    r"bourse|منحة|nabda|نبدا|commencer|frais|tarif|9adech|قداش|"
+    r"nakra|na9ra|t3aweni|t3awenni|taaweni|3awenni|تعاوني|مساعدة)",
     re.IGNORECASE,
 )
 _GREETING_ONLY_RE = re.compile(
@@ -223,6 +254,12 @@ def is_no_rag_conversational_turn(text: str) -> bool:
 
 
 def _expected_register_label(lang_code: str, dialect: DetectedDialect) -> str:
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        return (
+            "Clear, formal, professional French ONLY "
+            "(understand Arabizi, Derja, Fusha, and English input, "
+            "but ALWAYS reply in French)"
+        )
     if lang_code == "en":
         return "Natural, warm and concise English"
     if lang_code == "ar":
@@ -321,6 +358,8 @@ def assess_comprehension_confidence(
 
 
 def _build_reformulation_fallback_reply(lang_code: str, dialect: DetectedDialect) -> str:
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        return FRENCH_REFORMULATION_FALLBACK_FR
     if lang_code == "ar-TN-arabizi" or dialect == "Arabizi":
         return FRENCH_REFORMULATION_FALLBACK_ARABIZI
     if lang_code in {"ar-TN", "ar"}:
@@ -545,6 +584,22 @@ def classify_intent_and_subagent(
             "شنوة باش نقرا",
             "don't know what to study",
             "not sure what to study",
+            "amakhir",
+            "ama khir",
+            "ama 5ir",
+            "ama ahsen",
+            "ama a7sen",
+            "a7sen",
+            "ahsen",
+            "اماهو خير",
+            "أحسن",
+            "far9",
+            "fark",
+            "différence",
+            "difference",
+            "meilleur",
+            "meilleure",
+            "which is better",
         )
     ) or ("الفرق" in lower and not is_prepa_comparison)
     if has_comparison_stem:
@@ -743,15 +798,18 @@ def _format_source_marker(index: int, chunk: dict[str, Any]) -> str:
 def _select_and_format_rag_chunks(
     chunks: list[Any] | None,
     max_tokens: int = 1500,
+    max_chunks: int = 5,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Select and format RAG chunks sequentially within a strict <= max_tokens budget."""
-    if not chunks or max_tokens <= 0:
+    """Select and format top RAG chunks sequentially within token & count budgets."""
+    if not chunks or max_tokens <= 0 or max_chunks <= 0:
         return "", []
 
     blocks: list[str] = []
     selected_chunks: list[dict[str, Any]] = []
 
     for raw_chunk in chunks:
+        if len(blocks) >= max_chunks:
+            break
         chunk = (
             raw_chunk.to_chat_context_chunk()
             if hasattr(raw_chunk, "to_chat_context_chunk")
@@ -811,9 +869,12 @@ def _select_and_format_rag_chunks(
 def format_rag_context_for_prompt(
     chunks: list[Any] | None,
     max_tokens: int = 1500,
+    max_chunks: int = 5,
 ) -> str:
     """Format retrieved RAG passages with numbered citations within token budget (SA-62)."""
-    formatted, _ = _select_and_format_rag_chunks(chunks, max_tokens=max_tokens)
+    formatted, _ = _select_and_format_rag_chunks(
+        chunks, max_tokens=max_tokens, max_chunks=max_chunks
+    )
     return formatted
 
 
@@ -1003,14 +1064,25 @@ def _build_messages(
     sub_agent_addon: str | None = None,
 ) -> list[dict[str, str]]:
     register_instruction = _expected_register_label(lang_code, detected_dialect)
-    system_content = VISION_SYSTEM_PROMPT + (
+    effective_output_lang = "fr" if settings.LLM_FORCE_FRENCH_OUTPUT else lang_code
+    effective_output_dialect = "French" if settings.LLM_FORCE_FRENCH_OUTPUT else detected_dialect
+    lang_priority_line = (
+        "- Language Priority: ALWAYS reply in clear, formal, professional French, "
+        "regardless of the language or dialect of the user's message.\n"
+        if settings.LLM_FORCE_FRENCH_OUTPUT
+        else "- Priorité langue : Réponds STRICTEMENT dans la langue du dernier message de "
+        "l'utilisateur, même si l'historique précédent était dans une autre langue.\n"
+    )
+    system_content = _get_vision_system_prompt() + (
         f"\n\n[MÉTADONNÉES TOUR COURANT]\n"
         f"- Code langue détecté : {lang_code}\n"
         f"- Dialecte détecté : {detected_dialect}\n"
         f"- Registre de réponse obligatoire : {register_instruction}\n"
-        "- Priorité langue : Réponds STRICTEMENT dans la langue du dernier message de "
-        "l'utilisateur, même si l'historique précédent était dans une autre langue.\n"
+        f"{lang_priority_line}"
         f"- Intention détectée : {intent}\n"
+        "- Style & Brevity: Be brief, direct, and easy to read (max 3-4 short sentences "
+        "or 3 concise bullet points). Avoid long paragraphs, redundant disclaimers, and "
+        "unnecessary complications.\n"
     )
     if sub_agent_addon:
         system_content += f"\n{sub_agent_addon}\n"
@@ -1023,8 +1095,19 @@ def _build_messages(
     arabizi_norm = normalize_arabizi_to_french(payload.message)
     if arabizi_norm.is_arabizi or detected_dialect == "Arabizi":
         system_content += (
-            f"- Pré-traitement Arabizi -> Français structuré (Bonus-4) : "
-            f"{arabizi_norm.normalized_french}\n"
+            f"- Pré-traitement Arabizi -> Français structuré (Bonus-4) "
+            f"[INTERPRÉTATION MOT-À-MOT] : {arabizi_norm.normalized_french}\n"
+            "- Lis toute la phrase mot par mot (y compris l'école visée IIT/ISB/ISA et la "
+            "négation/question) avant de répondre.\n"
+        )
+    is_user_correction = bool(_USER_CORRECTION_RE.search(payload.message))
+    if is_user_correction:
+        system_content += (
+            "\n[CORRECTION UTILISATEUR DÉTECTÉE]\n"
+            "L'utilisateur signale que ta réponse précédente était incomplète ou inexacte.\n"
+            "- Reconnais la remarque poliment en 1 courte phrase, NE RÉPÈTE JAMAIS la réponse "
+            "précédente, et génère une nouvelle réponse complète et exacte basée uniquement sur "
+            "[CONTEXTE OFFICIEL RAG / CATALOGUE].\n"
         )
     if intent == "OUT_OF_CORPUS_TRAP":
         system_content += (
@@ -1040,7 +1123,7 @@ def _build_messages(
         else ""
     )
     if conv_turn_kind == "greeting":
-        if lang_code == "en":
+        if effective_output_lang == "en":
             system_content += (
                 "\n[CONVERSATIONAL TURN — GREETING]\n"
                 "The user just greeted you.\n"
@@ -1050,7 +1133,7 @@ def _build_messages(
                 "- Do NOT cite documents [Source N], do NOT list full program catalogs, and do "
                 "NOT mention missing documents.\n"
             )
-        elif lang_code == "ar-TN-arabizi" or detected_dialect == "Arabizi":
+        elif effective_output_lang == "ar-TN-arabizi" or effective_output_dialect == "Arabizi":
             system_content += (
                 "\n[CONVERSATIONAL TURN — TUNISIAN GREETING]\n"
                 "The user just greeted you in Tunisian Arabizi.\n"
@@ -1062,8 +1145,10 @@ def _build_messages(
                 "- Do NOT cite [Source N], do NOT dump lists of programs, and do NOT mention "
                 "missing documents.\n"
             )
-        elif lang_code in {"ar-TN", "ar"}:
-            register_ar = "الدارجة التونسية" if lang_code == "ar-TN" else "العربية الفصحى"
+        elif effective_output_lang in {"ar-TN", "ar"}:
+            register_ar = (
+                "الدارجة التونسية" if effective_output_lang == "ar-TN" else "العربية الفصحى"
+            )
             system_content += (
                 f"\n[توجيه المحادثة — تحية]\n"
                 f"ألقى المستخدم التحية. رد التحية بلطف وبجملة أو جملتين قصيرتين بـ{register_ar} "
@@ -1081,7 +1166,7 @@ def _build_messages(
                 "aucun document manquant.\n"
             )
     elif conv_turn_kind == "acknowledgement":
-        if lang_code == "en":
+        if effective_output_lang == "en":
             system_content += (
                 "\n[CONVERSATIONAL TURN — BRIEF ACKNOWLEDGEMENT / CLOSING]\n"
                 "The user just sent a short acknowledgement or closing.\n"
@@ -1090,7 +1175,7 @@ def _build_messages(
                 "- Reply warmly and naturally in English in 1 short sentence confirming and "
                 "letting them know they can ask if they need anything else.\n"
             )
-        elif lang_code == "ar-TN-arabizi" or detected_dialect == "Arabizi":
+        elif effective_output_lang == "ar-TN-arabizi" or effective_output_dialect == "Arabizi":
             system_content += (
                 "\n[CONVERSATIONAL TURN — TUNISIAN ARABIZI ACKNOWLEDGEMENT / CLOSING]\n"
                 "The user sent a brief Tunisian Arabizi acknowledgement.\n"
@@ -1100,8 +1185,10 @@ def _build_messages(
                 "- Do NOT cite [Source N], do NOT repeat program details, and do NOT apologize.\n"
                 "- Close warmly inviting them to ask if they need anything else.\n"
             )
-        elif lang_code in {"ar-TN", "ar"}:
-            register_ar = "الدارجة التونسية" if lang_code == "ar-TN" else "العربية الفصحى"
+        elif effective_output_lang in {"ar-TN", "ar"}:
+            register_ar = (
+                "الدارجة التونسية" if effective_output_lang == "ar-TN" else "العربية الفصحى"
+            )
             system_content += (
                 f"\n[توجيه المحادثة — إنهاء / تأكيد قصير]\n"
                 f"أرسل المستخدم تأكيداً قصيراً. أجب بجملة واحدة قصيرة وودودة بـ{register_ar} فقط، "
@@ -1118,7 +1205,7 @@ def _build_messages(
                 "en indiquant qu'il peut revenir s'il a d'autres questions.\n"
             )
     elif conv_turn_kind == "gratitude":
-        if lang_code == "en":
+        if effective_output_lang == "en":
             system_content += (
                 "\n[CONVERSATIONAL TURN — GRATITUDE / COMPLIMENT]\n"
                 "The user just thanked or complimented you.\n"
@@ -1128,7 +1215,7 @@ def _build_messages(
                 "- Reply warmly in 1 short sentence welcoming their thanks and inviting them to "
                 "ask if they need anything else.\n"
             )
-        elif lang_code == "ar-TN-arabizi" or detected_dialect == "Arabizi":
+        elif effective_output_lang == "ar-TN-arabizi" or effective_output_dialect == "Arabizi":
             system_content += (
                 "\n[CONVERSATIONAL TURN — TUNISIAN ARABIZI GRATITUDE]\n"
                 "The user thanked you in Tunisian Arabizi.\n"
@@ -1139,8 +1226,10 @@ def _build_messages(
                 "the secretariat.\n"
                 "- Welcome their thanks and let them know they can ask anytime.\n"
             )
-        elif lang_code in {"ar-TN", "ar"}:
-            register_ar = "الدارجة التونسية" if lang_code == "ar-TN" else "العربية الفصحى"
+        elif effective_output_lang in {"ar-TN", "ar"}:
+            register_ar = (
+                "الدارجة التونسية" if effective_output_lang == "ar-TN" else "العربية الفصحى"
+            )
             system_content += (
                 f"\n[توجيه المحادثة — شكر / مجاملة]\n"
                 f"شكرَك المستخدم. أجب بجملة واحدة قصيرة وودودة بـ{register_ar} فقط للترحيب به "
@@ -1159,9 +1248,22 @@ def _build_messages(
     elif formatted_chunks:
         system_content += (
             "\n[CONTEXTE OFFICIEL RAG / CATALOGUE]\n"
-            "CONSIGNE DE CITATION OBLIGATOIRE : Chaque affirmation factuelle (frais, durée, "
-            "prérequis, débouchés, dates) doit citer le marqueur exact ([Source 1], "
-            "[Source 2], etc.) issu des extraits ci-dessous.\n\n"
+            "CITATION, BOUNDARY & AGENTIC RULES:\n"
+            "- Cite exact markers ([Source 1], [Source 2], ...) from the excerpts below.\n"
+            "- Complete Lists: When the user asks for a school's programs, filières, or cycles, "
+            "list ALL matching official programs from the catalog as concise bullets (strictly ONE "
+            "program per bullet: **Program Name (School)** — 1 short plain-French sentence + "
+            "[Source N]). NEVER merge two programs or copy raw internal labels (`Catalogue "
+            "PostgreSQL NAU`, `École:`, `Document:`, `Section:`, `PRESENTIEL`, `IIT-ING-...`).\n"
+            "- Strict NAU School Boundaries & Premise Correction: IIT = Engineering & Technology "
+            "(Prépa Intégrée, Cycles Ingénieur, Licences, Mastères); ISB = Business & Management "
+            "ONLY (no Cycle Ingénieur); ISA = Architecture ONLY (no Génie Informatique). If the "
+            "user's question has a false premise (e.g., Cycle Ingénieur at ISB), politely correct "
+            "them first and redirect to the right NAU school.\n"
+            "- Vary phrasing naturally; never copy-paste the same boilerplate across turns.\n"
+            "- Proactive Agentic Follow-Up: End your response with 1 short, relevant follow-up "
+            "question in French guiding the user's next step (e.g., asking their Bac section "
+            "and average, offering to compare tracks, or checking tuition fees).\n\n"
             f"{formatted_chunks}\n"
         )
     else:
@@ -1191,12 +1293,20 @@ def _build_messages(
             )
 
     # Context window bounded: last 6-8 turns (12-16 messages max, oldest to newest).
-    # Pure closing/gratitude turns omit old RAG history to prevent language bleed & chunk echoes.
-    if conv_turn_kind in {"greeting", "acknowledgement", "gratitude"}:
+    # Pure closing/gratitude turns, user corrections, and direct RAG program/fee/requirement
+    # queries omit old assistant RAG paragraphs to prevent 8B copy-paste repetition loops.
+    if conv_turn_kind in {"greeting", "acknowledgement", "gratitude"} or (
+        formatted_chunks
+        and (
+            is_user_correction
+            or intent in {"INQUIRE_PROGRAMS", "FEE_AND_SCHOLARSHIP_INFO", "ADMISSION_REQUIREMENTS"}
+        )
+    ):
         bounded_turns: list[Any] = []
     else:
         raw_history = history_turns if history_turns is not None else (payload.history or [])
-        bounded_turns = list(raw_history[-16:])
+        max_hist = 4 if formatted_chunks else 16
+        bounded_turns = list(raw_history[-max_hist:])
     if (
         bounded_turns
         and (
@@ -1217,9 +1327,16 @@ def _build_messages(
         role = getattr(turn, "role", None) or (
             turn.get("role") if isinstance(turn, dict) else "user"
         )
-        content = getattr(turn, "content", None) or (
-            turn.get("content") if isinstance(turn, dict) else ""
+        content = str(
+            getattr(turn, "content", None)
+            or (turn.get("content") if isinstance(turn, dict) else "")
         )
+        if formatted_chunks and role == "assistant" and len(content) > 900:
+            # Trim at the last complete sentence boundary without appending "..." so the LLM
+            # never mimics ellipsis truncation in its own generated replies.
+            window = content[:900]
+            last_punct = max(window.rfind("."), window.rfind("!"), window.rfind("?"))
+            content = window[: last_punct + 1].rstrip() if last_punct > 200 else window.rstrip()
         messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": payload.message})
     return messages
@@ -1234,6 +1351,8 @@ def _generate_deterministic_fallback_reply(
     citations: list[ChatCitation],
 ) -> str:
     """Safe, zero-hallucination fallback reply when no external LLM API key is configured."""
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        lang_code, dialect = "fr", "French"
     if intent == "CLARIFICATION_REQUIRED":
         return _build_reformulation_fallback_reply(lang_code, dialect)
 
@@ -1371,15 +1490,16 @@ def _strip_thinking_tags(text: str) -> str:
     return cleaned or text.strip()
 
 
-async def _call_openai_compatible_api(
+def _build_openai_compatible_request(
     messages: list[dict[str, str]],
     *,
     temperature: float | None = None,
     top_p: float | None = None,
     frequency_penalty: float | None = None,
     max_tokens: int | None = None,
-) -> tuple[str, str]:
-    """Call an OpenAI-compatible /chat/completions endpoint via httpx (also serves local Ollama)."""
+    stream: bool = False,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Build URL, headers, and JSON body for an OpenAI-compatible /chat/completions call."""
     base_url = settings.LLM_BASE_URL.rstrip("/")
     url = f"{base_url}/chat/completions"
 
@@ -1392,7 +1512,7 @@ async def _call_openai_compatible_api(
     disable_qwen3_thinking = (
         not settings.LLM_ENABLE_THINKING
         and settings.LLM_PROVIDER.lower().strip() == "ollama"
-        and "qwen3" in model_lower
+        and any(tag in model_lower for tag in ("qwen3", "smartcampus-qwen", "smartcampus-vision"))
     )
     if (
         disable_qwen3_thinking
@@ -1413,12 +1533,35 @@ async def _call_openai_compatible_api(
         "top_p": resolved_top_p,
         "max_tokens": settings.LLM_MAX_TOKENS if max_tokens is None else max_tokens,
     }
+    if stream:
+        request_body["stream"] = True
     if resolved_frequency_penalty:
         request_body["frequency_penalty"] = resolved_frequency_penalty
     if disable_qwen3_thinking:
         # Ollama >= 0.40 ignores /no_think in system prompt on /v1/chat/completions
         # unless reasoning_effort="none" is passed explicitly (strictly for Qwen3 models).
         request_body["reasoning_effort"] = "none"
+
+    return url, headers, request_body
+
+
+async def _call_openai_compatible_api(
+    messages: list[dict[str, str]],
+    *,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    frequency_penalty: float | None = None,
+    max_tokens: int | None = None,
+) -> tuple[str, str]:
+    """Call an OpenAI-compatible /chat/completions endpoint via httpx (also serves local Ollama)."""
+    url, headers, request_body = _build_openai_compatible_request(
+        messages,
+        temperature=temperature,
+        top_p=top_p,
+        frequency_penalty=frequency_penalty,
+        max_tokens=max_tokens,
+        stream=False,
+    )
 
     try:
         async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
@@ -1539,6 +1682,79 @@ async def _call_openai_compatible_with_tools(
     return content_text, parsed_calls, model_used
 
 
+async def _call_openai_compatible_api_stream(
+    messages: list[dict[str, str]],
+    *,
+    on_token: Callable[[str], Awaitable[None]],
+    temperature: float | None = None,
+    top_p: float | None = None,
+    frequency_penalty: float | None = None,
+    max_tokens: int | None = None,
+) -> tuple[str, str]:
+    """Stream tokens from an OpenAI-compatible /chat/completions endpoint via SSE."""
+    url, headers, request_body = _build_openai_compatible_request(
+        messages,
+        temperature=temperature,
+        top_p=top_p,
+        frequency_penalty=frequency_penalty,
+        max_tokens=max_tokens,
+        stream=True,
+    )
+
+    chunks: list[str] = []
+    model_used = settings.LLM_MODEL
+    try:
+        async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+            async with client.stream("POST", url, headers=headers, json=request_body) as resp:
+                if resp.status_code != 200:
+                    body = (await resp.aread()).decode("utf-8", errors="ignore")
+                    logger.warning(
+                        "Streaming LLM provider returned HTTP %s: %s",
+                        resp.status_code,
+                        body[:200],
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=f"LLM provider returned error status {resp.status_code}.",
+                    )
+                async for line in resp.aiter_lines():
+                    raw = line.strip()
+                    if not raw or not raw.startswith("data:"):
+                        continue
+                    payload_str = raw[5:].strip()
+                    if payload_str == "[DONE]":
+                        break
+                    try:
+                        evt = json.loads(payload_str)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(evt.get("model"), str) and evt["model"]:
+                        model_used = evt["model"]
+                    choices = evt.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = (choices[0].get("delta") or {}).get("content")
+                    if isinstance(delta, str) and delta:
+                        chunks.append(delta)
+                        await on_token(delta)
+    except httpx.TimeoutException as exc:
+        logger.warning(
+            "Streaming LLM request timed out after %ss: %s", settings.LLM_TIMEOUT_SECONDS, exc
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="The LLM service timed out while streaming a response.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Streaming LLM HTTP transport error: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Unable to reach the configured LLM provider.",
+        ) from exc
+
+    return "".join(chunks).strip(), model_used
+
+
 async def generate_chat_reply(
     payload: ChatMessageRequest,
     *,
@@ -1593,6 +1809,89 @@ async def generate_chat_reply(
         db=db,
     )
     return turn_output.response
+
+
+async def stream_chat_reply(
+    payload: ChatMessageRequest,
+    *,
+    session_id: str | None = None,
+    candidate_id: str | None = None,
+    account_id: str | None = None,
+    is_authenticated: bool = False,
+    actor_role: str | None = None,
+    school_scope: str | None = None,
+    redis_client: Redis | None = None,
+    db: AsyncSession | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """Stream VISION's reply token-by-token (SSE) followed by the final metadata event."""
+    from app.schemas.agent import ActorRole, VisionTurnInput
+    from app.services.vision_supervisor import get_default_vision_supervisor
+
+    resolved_role: ActorRole = (
+        actor_role  # type: ignore[assignment]
+        if actor_role
+        in {
+            "guest",
+            "visitor",
+            "visiteur",
+            "student",
+            "candidate",
+            "candidat",
+            "rh",
+            "responsable",
+            "direction",
+            "admin",
+        }
+        else ("student" if is_authenticated else "guest")
+    )
+    turn_input = VisionTurnInput(
+        payload=payload,
+        session_id=session_id,
+        candidate_id=candidate_id,
+        account_id=account_id,
+        is_authenticated=is_authenticated,
+        actor_role=resolved_role,
+        school_scope=school_scope,
+        candidate_status="AUTHENTICATED" if is_authenticated else "ANONYMOUS",
+    )
+    supervisor = get_default_vision_supervisor()
+
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    emitted_any_token = False
+
+    async def _on_token(delta: str) -> None:
+        nonlocal emitted_any_token
+        emitted_any_token = True
+        await queue.put({"type": "token", "content": delta})
+
+    task = asyncio.create_task(
+        supervisor.run_turn(
+            turn_input,
+            redis_client=redis_client,
+            db=db,
+            stream_callback=_on_token,
+        )
+    )
+    task.add_done_callback(lambda _t: queue.put_nowait(None))
+
+    while True:
+        item = await queue.get()
+        if item is None:
+            break
+        yield item
+
+    turn_output = await task
+    response = turn_output.response
+
+    # For deterministic/guardrail fast-paths that bypassed LLM streaming, emit word chunks
+    # so the SSE stream contract stays uniform.
+    if not emitted_any_token and response.reply:
+        words = response.reply.split(" ")
+        for idx, word in enumerate(words):
+            piece = word if idx == len(words) - 1 else f"{word} "
+            yield {"type": "token", "content": piece}
+
+    yield {"type": "done", "payload": response.model_dump(mode="json")}
 
 
 def get_llm_health() -> LlmHealthResponse:

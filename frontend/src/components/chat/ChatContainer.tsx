@@ -144,18 +144,49 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
 
     // Single source of truth: append user message ONCE in chatService & React state
     const userMsg = chatService.addUserMessage(textToSend, isVoiceNote);
+    const streamMsgId = nextLocalMsgId('vis-stream');
+    let streamBubbleInserted = false;
     setMessages((prev) => [...prev, userMsg]);
 
     try {
-      const botReply = await chatService.sendMessage(
+      const botReply = await chatService.sendMessageStream(
         {
           message: textToSend,
           isVoice: isVoiceNote,
           campus_scope: 'all',
         },
+        {
+          onToken: (delta) => {
+            if (!streamBubbleInserted) {
+              streamBubbleInserted = true;
+              const placeholder: ChatMessage = {
+                id: streamMsgId,
+                sender: 'vision',
+                content: delta,
+                timestamp: new Date().toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+              };
+              setMessages((prev) => [...prev, placeholder]);
+            } else {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === streamMsgId ? { ...m, content: `${m.content}${delta}` } : m,
+                ),
+              );
+            }
+          },
+        },
         { skipAppendUser: true },
       );
-      setMessages((prev) => [...prev, botReply]);
+
+      setMessages((prev) => {
+        if (streamBubbleInserted) {
+          return prev.map((m) => (m.id === streamMsgId ? botReply : m));
+        }
+        return [...prev, botReply];
+      });
       triggerSpeakingPulse();
       if (botReply.candidateStatus) {
         onStatusChange?.(botReply.candidateStatus);
