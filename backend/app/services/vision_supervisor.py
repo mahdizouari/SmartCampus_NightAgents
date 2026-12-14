@@ -1859,26 +1859,20 @@ class VisionSupervisor:
 
         if needs_reformulation:
             provider = str(llm_mod.settings.LLM_PROVIDER).lower().strip()
-            has_api_key = bool(str(llm_mod.settings.LLM_API_KEY).strip())
-            can_call_live_llm = provider == "ollama" or (
-                provider == "openai_compatible" and has_api_key
+            updates.update(
+                {
+                    "draft_reply": (
+                        reformulation_msg or llm_mod.FRENCH_REFORMULATION_FALLBACK_FR
+                    ),
+                    "provider": provider,
+                    "model_used": "smartcampus-clarification-fallback-v1",
+                    "used_fallback": True,
+                    "citations": [
+                        c.model_dump()
+                        for c in llm_mod._build_citations(state.get("retrieved_chunks") or None)
+                    ],
+                }
             )
-            force_french = bool(getattr(llm_mod.settings, "LLM_FORCE_FRENCH_OUTPUT", False))
-            if not (force_french and can_call_live_llm):
-                updates.update(
-                    {
-                        "draft_reply": (
-                            reformulation_msg or llm_mod.FRENCH_REFORMULATION_FALLBACK_FR
-                        ),
-                        "provider": provider,
-                        "model_used": "smartcampus-clarification-fallback-v1",
-                        "used_fallback": True,
-                        "citations": [
-                            c.model_dump()
-                            for c in llm_mod._build_citations(state.get("retrieved_chunks") or None)
-                        ],
-                    }
-                )
 
         return updates
 

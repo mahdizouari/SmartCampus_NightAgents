@@ -188,8 +188,7 @@ _DOMAIN_ANCHOR_RE = re.compile(
     r"criminologie|agricole|vétérinaire|veterinaire|permis de conduire|erasmus|إيراسموس|"
     r"attestation officielle|وثائق|أوراق|papiers|documents|débouchés|الآفاق|spécialité|filière|"
     r"اختصاص|شعبة|فروع|توجيه|orient|recommand|compar|الفرق|حاير|n5ayar|"
-    r"bourse|منحة|nabda|نبدا|commencer|frais|tarif|9adech|قداش|"
-    r"nakra|na9ra|t3aweni|t3awenni|taaweni|3awenni|تعاوني|مساعدة)",
+    r"bourse|منحة|nabda|نبدا|commencer|frais|tarif|9adech|قداش|nakra|na9ra)",
     re.IGNORECASE,
 )
 _GREETING_ONLY_RE = re.compile(
@@ -602,6 +601,8 @@ def classify_intent_and_subagent(
             "which is better",
         )
     ) or ("الفرق" in lower and not is_prepa_comparison)
+    if is_prepa_comparison:
+        has_comparison_stem = False
     if has_comparison_stem:
         return (
             "TRACK_RECOMMENDATION",
@@ -1248,7 +1249,7 @@ def _build_messages(
     elif formatted_chunks:
         system_content += (
             "\n[CONTEXTE OFFICIEL RAG / CATALOGUE]\n"
-            "CITATION, BOUNDARY & AGENTIC RULES:\n"
+            "CONSIGNE DE CITATION OBLIGATOIRE (CITATION, BOUNDARY & AGENTIC RULES):\n"
             "- Cite exact markers ([Source 1], [Source 2], ...) from the excerpts below.\n"
             "- Complete Lists: When the user asks for a school's programs, filières, or cycles, "
             "list ALL matching official programs from the catalog as concise bullets (strictly ONE "
