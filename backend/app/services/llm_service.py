@@ -592,7 +592,6 @@ def classify_intent_and_subagent(
             "ahsen",
             "اماهو خير",
             "أحسن",
-            "far9",
             "fark",
             "différence",
             "difference",
@@ -600,9 +599,7 @@ def classify_intent_and_subagent(
             "meilleure",
             "which is better",
         )
-    ) or ("الفرق" in lower and not is_prepa_comparison)
-    if is_prepa_comparison:
-        has_comparison_stem = False
+    ) or (("الفرق" in lower or "far9" in lower) and not is_prepa_comparison)
     if has_comparison_stem:
         return (
             "TRACK_RECOMMENDATION",
