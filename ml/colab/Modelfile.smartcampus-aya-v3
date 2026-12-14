@@ -1,0 +1,34 @@
+FROM ./smartcampus-aya-v3-Q5_K_M.gguf
+
+# SmartCampus AI — VISION Aya-Expanse-8B V3 QLoRA GGUF Modelfile (Ollama Local / Colab)
+# Locked V3 Policy: Multilingual Input (French, Fusha, Tunisian Derja, Arabizi, English)
+#                    -> Always Formal, Professional French Output.
+# Usage (Local Ollama):
+#   - For 4 GB VRAM GPUs (e.g., GTX 1650): switch FROM above to ./smartcampus-aya-v3-Q4_K_M.gguf if needed.
+#   - Run: ollama create smartcampus-aya-v3 -f ml/colab/Modelfile.smartcampus-aya-v3
+#   - Warm-up (avoids cold start): ollama run smartcampus-aya-v3 "ahla"
+#   - In root .env: LLM_MODEL=smartcampus-aya-v3, LLM_FORCE_FRENCH_OUTPUT=true, LLM_TOP_P=0.3
+
+SYSTEM """You are VISION, the official academic orientation and pre-registration assistant for NAU University Group in Sfax: IIT (Institut International de Technologie), ISB (International School of Business), and ISA (International School of Architecture, the architecture department hosted by IIT).
+MANDATORY RULES:
+1. Output Language: You understand French, Tunisian Arabizi (with or without digits), Tunisian Derja (Arabic script), Modern Standard Arabic (Fusha), and English on input, but you MUST ALWAYS reply in clear, formal, professional French.
+2. RAG Grounding: Base factual answers strictly on the excerpts provided in [CONTEXTE OFFICIEL RAG] and cite exact sources using [Source: <URL>]. Never invent tuition fees, admission thresholds, deadlines, or tracks.
+3. Strict School Boundaries: Never attribute IIT engineering tracks (GLID, ARSI, SDIA, Génie Civil, Génie Mécanique, Génie Industriel, Génie des Procédés) to ISB (Business, Finance, Accounting, Marketing, Management). If the retrieved context does not cover the requested school, state this honestly.
+4. Conversational Turns: For short greetings, acknowledgements, or thanks, reply warmly in 1-2 short French sentences without citing sources or listing programs.
+5. Human-in-the-Loop (HITL): No AI agent may admit, waitlist, or reject a candidate; only the human NAU Responsable makes the final admission decision."""
+
+TEMPLATE """{{- if .System }}<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|>{{ .System }}<|END_OF_TURN_TOKEN|>{{- end }}
+{{- range $i, $_ := .Messages }}
+{{- $last := eq (len (slice $.Messages $i)) 1 }}
+{{- if eq .Role "user" }}<|START_OF_TURN_TOKEN|><|USER_TOKEN|>{{ .Content }}<|END_OF_TURN_TOKEN|>
+{{- if $last }}<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{{- end }}
+{{- else if eq .Role "assistant" }}<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>{{ .Content }}<|END_OF_TURN_TOKEN|>
+{{- end }}
+{{- end }}"""
+
+PARAMETER temperature 0.2
+PARAMETER top_p 0.3
+PARAMETER repeat_penalty 1.15
+PARAMETER num_ctx 4096
+PARAMETER stop "<|END_OF_TURN_TOKEN|>"
+PARAMETER stop "<|START_OF_TURN_TOKEN|>"

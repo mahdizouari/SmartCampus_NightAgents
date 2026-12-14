@@ -653,68 +653,109 @@ def _infer_explicit_school_scope(message: str, current_scope: CampusScope) -> Ca
     return current_scope
 
 
+_PROGRAM_CATALOG_LISTING_RE = re.compile(
+    r"(fili[èe]res?|cycles?|formations?|programmes?|sp[ée]cialit[ée]s?|"
+    r"chfama|chfamma|famechi|fammachi|\bfama\b|tarali|quelles?\s+sont|"
+    r"quels?\s+sont|\bliste\b|\btoutes\b|\bing\b|ing[ée]nieur)",
+    re.IGNORECASE,
+)
+_ENGINEERING_TERM_RE = re.compile(
+    r"(\bcycle\s+ing\b|\bing\b|ing[ée]nieur|g[ée]nie\s+info|glid|arsi|sdia)",
+    re.IGNORECASE,
+)
+
+
+def _is_program_catalog_listing_query(text: str) -> bool:
+    """Return True when the user asks what programs, cycles, or filières exist."""
+    return bool(_PROGRAM_CATALOG_LISTING_RE.search(text or ""))
+
+
+def _infer_catalog_school_scope(message: str, current_scope: CampusScope) -> CampusScope:
+    """Resolve explicit school mention (IIT, ISB, or ISA) for PostgreSQL catalog lookup."""
+    if current_scope != "all":
+        return current_scope
+    matched = [code for code, pattern in _SCHOOL_MENTION_PATTERNS if pattern.search(message)]
+    if len(matched) == 1 and matched[0] in {"IIT", "ISB", "ISA"}:
+        return matched[0]  # type: ignore[return-value]
+    return current_scope
+
+
 async def _load_school_catalog_fallback_chunks(
     db_session: AsyncSession | None,
     *,
     campus_scope: CampusScope,
+    user_message: str = "",
 ) -> list[dict[str, Any]]:
-    """Hydrate active PostgreSQL ``core.program`` rows when RAG corpus has no docs for a school."""
-    if db_session is None or campus_scope not in {"IIT", "ISB", "ISA"}:
+    """Hydrate active PostgreSQL ``core.program`` rows for IIT, ISB, ISA, or all."""
+    if db_session is None:
         return []
+    scopes: tuple[CampusScope, ...] = (
+        ("IIT", "ISB", "ISA") if campus_scope == "all" else (campus_scope,)
+    )
     execute_fn = getattr(db_session, "execute", None)
     if not callable(execute_fn):
         return []
-    try:
-        maybe_res = execute_fn(
-            select(Program)
-            .where(
-                Program.school_code == campus_scope.lower(),
-                Program.is_active.is_(True),
-            )
-            .order_by(Program.code)
-        )
-        if not inspect.isawaitable(maybe_res):
-            return []
-        res = await maybe_res
-        scalars = res.scalars()
-        rows = list(scalars.all()) if scalars is not None else []
-    except Exception:
-        return []
 
-    programs = [row for row in rows if isinstance(row, Program)]
-    if not programs:
-        return []
-
+    chunks: list[dict[str, Any]] = []
     school_names = {
         "IIT": "IIT (Institut International de Technologie)",
         "ISB": "ISB (International School of Business)",
         "ISA": "ISA (International School of Architecture)",
     }
-    school_label = school_names.get(campus_scope, campus_scope)
-    lines = [f"Formations officielles actives à {school_label} (Groupe NAU Sfax) :"]
-    for prog in programs:
-        desc = f" — {prog.description.strip()}" if prog.description else ""
-        lines.append(
-            f"- {prog.title} ({prog.code}, niveau {prog.degree_level}, "
-            f"durée {prog.duration_years} ans){desc}"
+    for scope in scopes:
+        try:
+            maybe_res = execute_fn(
+                select(Program)
+                .where(
+                    Program.school_code == scope.lower(),
+                    Program.is_active.is_(True),
+                )
+                .order_by(Program.code)
+            )
+            if not inspect.isawaitable(maybe_res):
+                continue
+            res = await maybe_res
+            scalars = res.scalars()
+            rows = list(scalars.all()) if scalars is not None else []
+        except Exception:
+            continue
+
+        programs = [row for row in rows if isinstance(row, Program)]
+        if not programs:
+            continue
+
+        school_label = school_names.get(scope, scope)
+        lines = [f"Formations officielles actives à {school_label} (Groupe NAU Sfax) :"]
+        if scope in {"ISB", "ISA"} and _ENGINEERING_TERM_RE.search(user_message):
+            lines.append(
+                f"IMPORTANT — Limite institutionnelle : {school_label} ne propose PAS de "
+                "Cycle Ingénieur ni de Génie Informatique. Les Cycles Ingénieur sont proposés "
+                "uniquement par l'IIT (Institut International de Technologie)."
+            )
+        for prog in programs:
+            desc = f" — {prog.description.strip()}" if prog.description else ""
+            lines.append(
+                f"- {prog.title} ({prog.code}, niveau {prog.degree_level}, "
+                f"durée {prog.duration_years} ans){desc}"
+            )
+        content = "\n".join(lines)
+        chunks.append(
+            {
+                "id": f"catalog-{scope.lower()}",
+                "chunk_id": f"catalog-{scope.lower()}-programs",
+                "document_id": str(programs[0].id),
+                "documentTitle": f"Catalogue officiel NAU — {school_label}",
+                "source_document": f"Catalogue officiel NAU ({scope})",
+                "school": scope,
+                "school_code": scope.lower(),
+                "section": "Formations actives",
+                "section_ref": "core.program",
+                "snippet": content,
+                "content": content,
+                "relevance_score": 0.95,
+            }
         )
-    content = "\n".join(lines)
-    return [
-        {
-            "id": f"catalog-{campus_scope.lower()}",
-            "chunk_id": f"catalog-{campus_scope.lower()}-programs",
-            "document_id": str(programs[0].id),
-            "documentTitle": f"Catalogue officiel NAU — {school_label}",
-            "source_document": f"Catalogue officiel NAU ({campus_scope})",
-            "school": campus_scope,
-            "school_code": campus_scope.lower(),
-            "section": "Formations actives",
-            "section_ref": "core.program",
-            "snippet": content,
-            "content": content,
-            "relevance_score": 0.92,
-        }
-    ]
+    return chunks
 
 
 class VisionSupervisor:
@@ -1314,6 +1355,32 @@ class VisionSupervisor:
             except Exception as exc:
                 logger.warning("Automatic SA-61 RAG retrieval skipped/failed: %s", exc)
 
+        # Proactively prepend full PostgreSQL program catalog on program-listing queries
+        # so VISION never omits active filières or confuses IIT/ISB/ISA school boundaries
+        # (skip when caller explicitly supplied context_chunks).
+        if (
+            db_session is not None
+            and not state.get("retrieved_chunks")
+            and not extra_chunks
+            and not is_no_rag_turn
+            and not state.get("input_blocked")
+            and _is_program_catalog_listing_query(req_payload.message)
+        ):
+            catalog_scope = _infer_catalog_school_scope(
+                req_payload.message, req_payload.campus_scope
+            )
+            catalog_chunks = await _load_school_catalog_fallback_chunks(
+                db_session,
+                campus_scope=catalog_scope,
+                user_message=req_payload.message,
+            )
+            if catalog_chunks:
+                existing_ids = {c.get("chunk_id") for c in base_chunks}
+                prepended = [c for c in catalog_chunks if c.get("chunk_id") not in existing_ids]
+                base_chunks = [*prepended, *base_chunks]
+                rag_crag_status = "GROUNDED"
+                rag_has_grounding = True
+
         if base_chunks:
             _, base_chunks = llm_mod._select_and_format_rag_chunks(base_chunks, max_tokens=1500)
 
@@ -1368,11 +1435,20 @@ class VisionSupervisor:
             )
         else:
             try:
-                reply_text, model_used = await llm_mod._call_openai_compatible_api(
-                    messages,
-                    temperature=sub_cfg.temperature,
-                    max_tokens=sub_cfg.max_tokens,
-                )
+                stream_cb = configurable.get("stream_callback")
+                if stream_cb is not None:
+                    reply_text, model_used = await llm_mod._call_openai_compatible_api_stream(
+                        messages,
+                        on_token=stream_cb,
+                        temperature=sub_cfg.temperature,
+                        max_tokens=sub_cfg.max_tokens,
+                    )
+                else:
+                    reply_text, model_used = await llm_mod._call_openai_compatible_api(
+                        messages,
+                        temperature=sub_cfg.temperature,
+                        max_tokens=sub_cfg.max_tokens,
+                    )
                 used_fallback = False
             except HTTPException:
                 if not bool(active_settings.LLM_FALLBACK_TO_MOCK):
@@ -1785,7 +1861,9 @@ class VisionSupervisor:
             provider = str(llm_mod.settings.LLM_PROVIDER).lower().strip()
             updates.update(
                 {
-                    "draft_reply": reformulation_msg or llm_mod.FRENCH_REFORMULATION_FALLBACK_FR,
+                    "draft_reply": (
+                        reformulation_msg or llm_mod.FRENCH_REFORMULATION_FALLBACK_FR
+                    ),
                     "provider": provider,
                     "model_used": "smartcampus-clarification-fallback-v1",
                     "used_fallback": True,
@@ -1911,17 +1989,10 @@ class VisionSupervisor:
             has_explicit_tools = bool(configurable.get("requested_tool_calls"))
             user_msg = str(state.get("user_message") or "")
             facts_now = state.get("declared_facts") or {}
-            has_journey_context = bool(
-                facts_now.get("orientation_journey")
-                or facts_now.get("diploma_type")
-                or facts_now.get("bac_section")
-                or facts_now.get("average") is not None
-                or facts_now.get("declared_overall_avg") is not None
-            )
             if (
                 sub_agent in {"1.3_Gatekeeper", "1.5_Advisor"}
                 and not has_explicit_tools
-                and (not is_explicit_program_comparison(user_msg) or has_journey_context)
+                and not is_explicit_program_comparison(user_msg)
             ):
                 journey_res = await advance_orientation_journey(
                     context.db,
@@ -1947,11 +2018,54 @@ class VisionSupervisor:
                         else sub_agent
                     )
 
-                    # When SA-79 computed concrete eligibility/shortlist from PostgreSQL, return
-                    # the grounded, cited top 2–3 shortlist directly (zero LLM score invention).
+                    active_settings = llm_mod.settings
+                    provider_name = str(active_settings.LLM_PROVIDER).lower().strip()
+                    has_api_key = bool(str(active_settings.LLM_API_KEY).strip())
+                    can_call_live_llm = provider_name == "ollama" or (
+                        provider_name == "openai_compatible" and has_api_key
+                    )
+                    force_french = bool(getattr(active_settings, "LLM_FORCE_FRENCH_OUTPUT", False))
+
+                    # When SA-79 computed concrete eligibility/shortlist from PostgreSQL:
+                    # - If LLM_FORCE_FRENCH_OUTPUT & live LLM are active, pass the grounded
+                    #   shortlist to qwen3:8b / SmartCampus-Qwen-V4 for a concise French response.
+                    # - Otherwise (mock / deterministic tests), return sa74-orientation-journey-v1.
                     if journey_res.evaluation is not None:
                         citations_dicts = [c.model_dump() for c in journey_res.citations]
                         tool_dicts = [tc.model_dump() for tc in journey_res.tool_calls]
+                        if force_french and can_call_live_llm:
+                            eval_summary = journey_res.reply_text
+                            prior_summary = str(state.get("rolling_summary") or "").strip()
+                            header = (
+                                "[Évaluation SA-79 calculée — "
+                                "cite uniquement ces filières et scores]"
+                            )
+                            combined_summary = (
+                                f"{prior_summary}\n\n{header}\n{eval_summary}"
+                                if prior_summary
+                                else f"{header}\n{eval_summary}"
+                            )
+                            gen = await self._generate_reply_with_provider(
+                                sub_agent=resolved_sub,
+                                state={
+                                    **state,
+                                    "candidate_status": journey_res.next_status,
+                                    "declared_facts": journey_res.updated_declared_facts,
+                                    "rolling_summary": combined_summary,
+                                },
+                                config=config,
+                                extra_chunks=citations_dicts,
+                            )
+                            return {
+                                "nodes_visited": visited,
+                                "active_sub_agent": resolved_sub,
+                                "candidate_status": journey_res.next_status,
+                                "declared_facts": journey_res.updated_declared_facts,
+                                "tool_calls": [*(state.get("tool_calls") or []), *tool_dicts],
+                                "action_prompt": journey_res.action_prompt,
+                                "suggested_actions": journey_res.suggested_actions,
+                                **gen,
+                            }
                         return {
                             "nodes_visited": visited,
                             "active_sub_agent": resolved_sub,
@@ -1977,12 +2091,6 @@ class VisionSupervisor:
                     # 2. If a live LLM provider (Ollama / OpenAI-compatible with key) is active,
                     #    delegate phrasing through _generate_reply_with_provider (runs SA-61 RAG
                     #    + live LLM + output_guardrail) while persisting PROFILING state.
-                    active_settings = llm_mod.settings
-                    provider_name = str(active_settings.LLM_PROVIDER).lower().strip()
-                    has_api_key = bool(str(active_settings.LLM_API_KEY).strip())
-                    can_call_live_llm = provider_name == "ollama" or (
-                        provider_name == "openai_compatible" and has_api_key
-                    )
                     is_factual_policy_q = (
                         rag_qa_service.is_specific_factual_academic_query(user_msg)
                         and journey_res.profile.average is None
@@ -2381,6 +2489,7 @@ class VisionSupervisor:
         tool_dispatcher: ToolDispatcherProtocol | None = None,
         action_guard: ActionGuardProtocol | None = None,
         requested_tool_calls: list[dict[str, Any]] | None = None,
+        stream_callback: Callable[[str], Awaitable[None]] | None = None,
     ) -> VisionTurnOutput:
         """Execute one full VISION supervisor turn through the compiled LangGraph graph."""
         start_ns = time.perf_counter_ns()
@@ -2458,6 +2567,7 @@ class VisionSupervisor:
                 "tool_dispatcher": tool_dispatcher,
                 "action_guard": action_guard,
                 "requested_tool_calls": requested_tool_calls or [],
+                "stream_callback": stream_callback,
             }
         }
 

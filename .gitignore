@@ -43,6 +43,7 @@ checkpoints/
 *.ckpt
 data/raw/
 data/private/
+ml/data/
 
 # ── Local services data (Postgres, Redis, MinIO volumes) ──
 .docker-data/

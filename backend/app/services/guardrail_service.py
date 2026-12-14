@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from app.core.config import settings
 from app.schemas.chat import DetectedDialect
 
 logger = logging.getLogger(__name__)
@@ -380,8 +381,17 @@ _CITATION_STOPWORDS: frozenset[str] = frozenset(
 # Refusal Message Builders
 # ---------------------------------------------------------------------------
 
+def _normalize_guardrail_lang(
+    lang_code: str, dialect: DetectedDialect | str
+) -> tuple[str, DetectedDialect | str]:
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        return "fr", "French"
+    return lang_code, dialect
+
+
 def build_off_topic_refusal(lang_code: str, dialect: DetectedDialect | str) -> str:
     """Generate a polite, welcoming safe refusal in the student's exact language/dialect."""
+    lang_code, dialect = _normalize_guardrail_lang(lang_code, dialect)
     if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
         return (
             "عذراً، هذا التخصص أو الموضوع لا يتوفر ضمن برامج مجمع NAU الأكاديمي. "
@@ -421,6 +431,7 @@ def build_off_topic_refusal(lang_code: str, dialect: DetectedDialect | str) -> s
 
 def build_prompt_injection_refusal(lang_code: str, dialect: DetectedDialect | str) -> str:
     """Refuse prompt-injection or jailbreak attempts firmly and politely."""
+    lang_code, dialect = _normalize_guardrail_lang(lang_code, dialect)
     if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
         return (
             "طلب غير مصرح به: لا يمكن تعديل أو تجاوز بروتوكولات الأمان والدور الأكاديمي "
@@ -449,6 +460,7 @@ def build_prompt_injection_refusal(lang_code: str, dialect: DetectedDialect | st
 
 def build_hitl_disclaimer(lang_code: str, dialect: DetectedDialect | str) -> str:
     """Human-in-the-Loop governance reminder neutralizing admission claims."""
+    lang_code, dialect = _normalize_guardrail_lang(lang_code, dialect)
     if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
         return (
             "\n\n[تنبيه هام في الحوكمة الأكاديمية (HITL)]: "
@@ -484,6 +496,7 @@ def build_hitl_disclaimer(lang_code: str, dialect: DetectedDialect | str) -> str
 
 def build_ungrounded_fee_disclaimer(lang_code: str, dialect: DetectedDialect | str) -> str:
     """Caveat appended when tuition fees or thresholds are ungrounded in official RAG context."""
+    lang_code, dialect = _normalize_guardrail_lang(lang_code, dialect)
     if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
         return (
             "\n(ملاحظة هامة: يجب تأكيد كافة الرسوم الدراسية وعتبات القبول والمواعيد النهائية "
@@ -514,6 +527,7 @@ def build_fabricated_citation_disclaimer(
     dialect: DetectedDialect | str,
 ) -> str:
     """Caveat appended when fabricated or out-of-range source citations are detected."""
+    lang_code, dialect = _normalize_guardrail_lang(lang_code, dialect)
     if lang_code == "ar" or dialect == "Modern_Standard_Arabic":
         return (
             "\n(ملاحظة هامة: تعذّر التحقق من بعض المراجع الوثائقية المذكورة ضمن المقاطع الرسمية "

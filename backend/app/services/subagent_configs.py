@@ -1,5 +1,6 @@
 """Default prompt, tool, and generation configuration for VISION sub-agents (SA-75)."""
 
+from app.core.config import settings
 from app.schemas.agent import RESERVED_CATALOG_TOOL_NAMES, SubAgentConfig
 from app.schemas.chat import VisionSubAgent
 
@@ -20,7 +21,7 @@ def build_default_subagent_configs() -> dict[VisionSubAgent, SubAgentConfig]:
             allowed_tools=(),
             requires_auth=False,
             temperature=0.2,
-            max_tokens=512,
+            max_tokens=768,
             output_constraints=(
                 "Répondre dans le registre linguistique détecté.",
                 "Si la confiance de compréhension est inférieure à 0.45, demander une "
@@ -151,10 +152,22 @@ def build_default_subagent_configs() -> dict[VisionSubAgent, SubAgentConfig]:
 def format_subagent_prompt(config: SubAgentConfig) -> str:
     """Format the active role instructions and mandatory output constraints for the LLM."""
     prompt = config.role_prompt_addon.strip()
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        prompt = prompt.replace(
+            "dans son registre exact (FR / Fusha / Derja / Arabizi)",
+            "toujours en français clair, formel et professionnel",
+        )
     if not config.output_constraints:
         return prompt
 
-    constraints = "\n".join(f"- {constraint}" for constraint in config.output_constraints)
+    legacy_lang_rule = "Répondre dans le registre linguistique détecté."
+    constraints_list = [
+        "Répondre toujours en français clair, formel et professionnel."
+        if (settings.LLM_FORCE_FRENCH_OUTPUT and c == legacy_lang_rule)
+        else c
+        for c in config.output_constraints
+    ]
+    constraints = "\n".join(f"- {constraint}" for constraint in constraints_list)
     return f"{prompt}\n\n[CONTRAINTES DE SORTIE OBLIGATOIRES]\n{constraints}"
 
 

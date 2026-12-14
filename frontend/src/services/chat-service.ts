@@ -36,6 +36,8 @@ export interface ChatResponse {
   candidate_status?: CandidateStatus;
   crag_status?: CragStatus;
   has_grounding?: boolean;
+  provider?: string;
+  model_used?: string;
   tool_calls?: ToolCallTrace[];
   citations?: {
     id: string;
@@ -60,6 +62,41 @@ let serviceMsgCounter = 0;
 function nextServiceMsgId(prefix: string): string {
   serviceMsgCounter += 1;
   return `${prefix}-${Date.now()}-${serviceMsgCounter}`;
+}
+
+function mapChatResponseToMessage(res: ChatResponse, msgId?: string): ChatMessage {
+  return {
+    id: msgId || nextServiceMsgId('vis'),
+    sender: 'vision',
+    subAgent: res.subAgent || res.sub_agent,
+    content: res.reply || res.reply_text || '',
+    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    detected_language: res.detected_language,
+    detectedDialect: res.detectedDialect,
+    recommendations: res.recommendations,
+    citations: res.citations?.map((c) => ({
+      id: c.id,
+      documentTitle: c.documentTitle || c.source_document || 'Corpus Officiel NAU',
+      source_document: c.source_document,
+      documentId: c.document_id ?? undefined,
+      schoolCode: c.school_code ?? c.school?.toLowerCase(),
+      pageNumber: c.page_number ?? c.page ?? undefined,
+      section: c.section ?? c.section_ref ?? undefined,
+      sectionRef: c.section_ref ?? c.section ?? undefined,
+      snippet: c.snippet,
+      relevanceScore: c.relevance_score ?? undefined,
+    })),
+    cragStatus: res.crag_status ?? undefined,
+    hasGrounding: res.has_grounding ?? undefined,
+    toolCalls: res.tool_calls,
+    actionPrompt: res.actionPrompt,
+    actorStage: res.actor_stage
+      ? normalizeRoleToActorStage(res.actor_stage, false)
+      : undefined,
+    candidateStatus: res.candidate_status,
+    provider: res.provider,
+    modelUsed: res.model_used,
+  };
 }
 
 class ChatService {
@@ -114,42 +151,125 @@ class ChatService {
         { timeoutMs: 130000 },
       );
 
-      const botMsg: ChatMessage = {
-        id: nextServiceMsgId('vis'),
-        sender: 'vision',
-        subAgent: res.subAgent || res.sub_agent,
-        content: res.reply || res.reply_text || '',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        detected_language: res.detected_language,
-        detectedDialect: res.detectedDialect,
-        recommendations: res.recommendations,
-        citations: res.citations?.map((c) => ({
-          id: c.id,
-          documentTitle: c.documentTitle || c.source_document || 'Corpus Officiel NAU',
-          source_document: c.source_document,
-          documentId: c.document_id ?? undefined,
-          schoolCode: c.school_code ?? c.school?.toLowerCase(),
-          pageNumber: c.page_number ?? c.page ?? undefined,
-          section: c.section ?? c.section_ref ?? undefined,
-          sectionRef: c.section_ref ?? c.section ?? undefined,
-          snippet: c.snippet,
-          relevanceScore: c.relevance_score ?? undefined,
-        })),
-        cragStatus: res.crag_status ?? undefined,
-        hasGrounding: res.has_grounding ?? undefined,
-        toolCalls: res.tool_calls,
-        actionPrompt: res.actionPrompt,
-        actorStage: res.actor_stage
-          ? normalizeRoleToActorStage(res.actor_stage, false)
-          : undefined,
-        candidateStatus: res.candidate_status,
-      };
+      const botMsg = mapChatResponseToMessage(res);
       this.appendMessage(botMsg);
       return botMsg;
     } catch {
       const botMsg = this.generateFallbackResponse(payload.message);
       this.appendMessage(botMsg);
       return botMsg;
+    }
+  }
+
+  public async sendMessageStream(
+    payload: SendMessagePayload,
+    callbacks: {
+      onToken: (delta: string) => void;
+      onDone?: (msg: ChatMessage) => void;
+    },
+    options?: { skipAppendUser?: boolean },
+  ): Promise<ChatMessage> {
+    const activeGuestSid = payload.sessionId || apiClient.getStoredGuestSessionId() || undefined;
+    if (!options?.skipAppendUser) {
+      this.addUserMessage(payload.message, Boolean(payload.isVoice), payload.detectedDialect);
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    };
+    if (typeof window !== 'undefined') {
+      try {
+        const token = localStorage.getItem('smartcampus_token');
+        if (token) headers['Authorization'] = `Bearer ${token}`;
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (activeGuestSid) {
+      headers['X-Session-ID'] = activeGuestSid;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 130000);
+
+    try {
+      const resp = await fetch(`${apiClient.getBaseUrl()}/chat/stream`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...payload,
+          sessionId: activeGuestSid,
+          session_id: activeGuestSid,
+        }),
+      });
+
+      if (!resp.ok || !resp.body) {
+        throw new Error(`Stream HTTP ${resp.status}`);
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finalMsg: ChatMessage | null = null;
+      let accumulatedText = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const frames = buffer.split('\n\n');
+        buffer = frames.pop() ?? '';
+
+        for (const frame of frames) {
+          const line = frame
+            .split('\n')
+            .find((l) => l.startsWith('data:'));
+          if (!line) continue;
+          const rawJson = line.slice(5).trim();
+          if (!rawJson) continue;
+          let evt: { type?: string; content?: string; payload?: ChatResponse; detail?: string };
+          try {
+            evt = JSON.parse(rawJson);
+          } catch {
+            continue;
+          }
+          if (evt.type === 'token' && typeof evt.content === 'string') {
+            accumulatedText += evt.content;
+            callbacks.onToken(evt.content);
+          } else if (evt.type === 'done' && evt.payload) {
+            finalMsg = mapChatResponseToMessage(evt.payload);
+          } else if (evt.type === 'error') {
+            throw new Error(evt.detail || 'SSE stream error');
+          }
+        }
+      }
+
+      if (!finalMsg) {
+        if (accumulatedText.trim()) {
+          finalMsg = {
+            id: nextServiceMsgId('vis'),
+            sender: 'vision',
+            content: accumulatedText.trim(),
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          };
+        } else {
+          throw new Error('Incomplete SSE stream');
+        }
+      }
+
+      this.appendMessage(finalMsg);
+      callbacks.onDone?.(finalMsg);
+      return finalMsg;
+    } catch {
+      const fallback = await this.sendMessage(payload, { skipAppendUser: true });
+      callbacks.onDone?.(fallback);
+      return fallback;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

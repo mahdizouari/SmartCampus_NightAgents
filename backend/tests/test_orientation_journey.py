@@ -224,7 +224,10 @@ def test_extract_facts_guards_l1_l2_and_program_comparisons() -> None:
     assert len(subj_only["subjects"]) == 2
 
 
-def test_slot_filling_prompts_match_all_four_registers() -> None:
+def test_slot_filling_prompts_match_all_four_registers(monkeypatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "LLM_FORCE_FRENCH_OUTPUT", False)
     empty_profile = build_profile_state({})
     for lang_code, dialect, expected_cue in (
         ("fr", "French", "sans créer de compte"),

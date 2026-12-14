@@ -135,8 +135,9 @@ class OrientationJourneyTurnResult(BaseModel):
 # ---------------------------------------------------------------------------
 
 _EXPLICIT_COMPARISON_RE = re.compile(
-    r"(\bcompar[ea]\w*|\bdiff[ée]rence\s+entre|\bvs\.?\b|\bwalla\b|"
-    r"\bh[ée]site\s+entre|الفرق\s+بين|مقارنة\s+بين)",
+    r"(\bcompar[ea]\w*|\bdiff[ée]rence\s+entre|\bvs\.?\b|\bwalla\b|\bwela\b|"
+    r"\bamakhir\b|\bama\s*(?:khir|5ir|ahsen|a7sen)\b|\bfar9\b|\bfark\b|"
+    r"\bh[ée]site\s+entre|الفرق\s+بين|مقارنة\s+بين|اماهو\s+خير)",
     re.IGNORECASE,
 )
 
@@ -190,8 +191,8 @@ _BAC_LEVEL_RE = re.compile(
 # Average extraction patterns (0.0 .. 20.0), guarding against years (2026) and ages (18 ans)
 _AVERAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"(?:moyenne(?:\s+g[ée]n[ée]rale|\s+du\s+bac)?|moy|moyenneti|moaddel|mo3adel|"
-        r"معدل(?:ي|ها)?|بمعدل)\s*(?:de|est|est\s+de|=|:|fi|في)?\s*"
+        r"(?:moyenne(?:\s+g[ée]n[ée]rale|\s+du\s+bac)?|moy|moyenneti|moaddel|mo3adel|mo3adli|mo3adeli|moadli|"
+        r"معدل(?:ي|ها)?|بمعدل)\s*(?:(?:mte3i|mta3i|ta3i|mte3|mta3)\s*)?(?:de|est|est\s+de|=|:|fi|في)?\s*"
         r"(\d{1,2}(?:[.,]\d{1,2})?)(?:\s*/\s*20)?",
         re.IGNORECASE,
     ),
@@ -710,6 +711,8 @@ def _describe_known_facts(profile: OrientationProfileState, lang_code: str) -> s
         parts.append(", ".join(profile.interests[:3]))
     if not parts:
         return ""
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        return f"Profil déjà noté : {' — '.join(parts)}."
     if lang_code == "ar":
         return f"المعطيات المسجلة حالياً: {' — '.join(parts)}."
     if lang_code == "ar-TN":
@@ -731,9 +734,11 @@ def build_slot_filling_prompt(
     ack = _describe_known_facts(profile, lang_code)
     ack_prefix = f"{ack}\n\n" if ack else ""
 
-    use_arabizi = lang_code == "ar-TN-arabizi" or dialect == "Arabizi"
-    use_fusha = lang_code == "ar"
-    use_derja = lang_code == "ar-TN"
+    use_arabizi = not settings.LLM_FORCE_FRENCH_OUTPUT and (
+        lang_code == "ar-TN-arabizi" or dialect == "Arabizi"
+    )
+    use_fusha = not settings.LLM_FORCE_FRENCH_OUTPUT and lang_code == "ar"
+    use_derja = not settings.LLM_FORCE_FRENCH_OUTPUT and lang_code == "ar-TN"
 
     # Case 1: Nothing about diploma yet (ask diploma/Bac section + average gently)
     if "diploma_type" in missing:
@@ -916,9 +921,11 @@ def format_shortlist_recommendation(
     is_authenticated: bool,
 ) -> tuple[str, list[ChatCitation], ActionPrompt | None, list[str]]:
     """Format SA-79 Gatekeeper + Advisor results into a cited multilingual reply (Give-or-Keep)."""
-    use_arabizi = lang_code == "ar-TN-arabizi" or dialect == "Arabizi"
-    use_fusha = lang_code == "ar"
-    use_derja = lang_code == "ar-TN"
+    use_arabizi = not settings.LLM_FORCE_FRENCH_OUTPUT and (
+        lang_code == "ar-TN-arabizi" or dialect == "Arabizi"
+    )
+    use_fusha = not settings.LLM_FORCE_FRENCH_OUTPUT and lang_code == "ar"
+    use_derja = not settings.LLM_FORCE_FRENCH_OUTPUT and lang_code == "ar-TN"
 
     citations: list[ChatCitation] = []
     recs = evaluation.recommendations[:3]

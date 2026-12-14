@@ -7,7 +7,7 @@ Implements `ToolDispatcherProtocol` for the **VISION** LangGraph supervisor:
   read-only `core.slot` availability lookup).
 - Strictly validates every tool input and output using Pydantic v2 schemas.
 - Exports OpenAI-compatible JSON Schema tool definitions (`to_openai_tools`) for local-first
-  function calling (`aya-expanse:8b`, Groq, vLLM, or any OpenAI-compatible server) with
+  function calling (`qwen3:8b`, `SmartCampus-Qwen-V4`, vLLM, or any OpenAI-compatible server) with
   multilingual (FR, Fusha, Derja, Arabizi) deterministic fallback tool selection.
 
 Non-negotiable SmartCampus AI (SC V3) invariants:

@@ -223,6 +223,8 @@ def build_no_match_refusal_reply(
     campus_scope: str | None = None,
 ) -> str:
     """Deterministic zero-hallucination refusal in the exact user language/register."""
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        lang_code, dialect = "fr", "French"
     scope_text = _scope_display(campus_scope, lang_code, dialect)
 
     if lang_code == "ar":
@@ -263,6 +265,9 @@ def build_low_confidence_disclaimer(
     dialect: DetectedDialect,
 ) -> str:
     """Concise register-matched caution appended on LOW_CONFIDENCE CRAG retrieval."""
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        lang_code, dialect = "fr", "French"
+
     if lang_code == "ar":
         return (
             "ملاحظة: تطابق هذه المعلومات مع الوثائق الرسمية المتوفرة حالياً محدود "

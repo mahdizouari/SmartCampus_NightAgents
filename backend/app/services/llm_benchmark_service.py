@@ -219,7 +219,10 @@ def score_response(
         expected_lang = "ar-TN-arabizi"
 
     # 1. Language alignment (25 pts)
-    if expected_lang == "fr":
+    if settings.LLM_FORCE_FRENCH_OUTPUT:
+        # Fine-Tune V3 policy: multilingual input -> always clear formal French output
+        lang_score = 25 if reply_lang == "fr" else 0
+    elif expected_lang == "fr":
         lang_score = 25 if reply_lang == "fr" else 0
     elif expected_lang == "ar":
         lang_score = 25 if reply_lang == "ar" else 0
@@ -762,7 +765,7 @@ async def run_full_benchmark(
         provider_base_url=base_url or settings.LLM_BASE_URL,
         live_run_executed=live_executed,
         models=ranked_list,
-        recommended_vision_model="aya-expanse:8b",
+        recommended_vision_model="qwen3:8b",
         recommended_jarvis_model="qwen2.5:7b-instruct",
         markdown_comparison_table=table_md,
     )

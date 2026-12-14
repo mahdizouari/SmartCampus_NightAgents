@@ -238,6 +238,8 @@ export interface ChatMessage {
   actorStage?: ActorStage;
   candidateStatus?: CandidateStatus;
   transcriptSummary?: TranscriptSyncSummary;
+  provider?: string;
+  modelUsed?: string;
 }
 
 /**
