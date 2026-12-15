@@ -448,7 +448,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     if (onNewChat) {
       onNewChat();
     } else {
-      chatService.resetHistory();
+      chatService.startNewConversation();
       setMessages([...chatService.getLocalHistory()]);
     }
   };

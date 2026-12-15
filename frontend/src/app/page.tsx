@@ -71,7 +71,7 @@ export default function CandidatePage() {
   };
 
   const handleNewChat = () => {
-    chatService.resetHistory();
+    chatService.startNewConversation();
     setSelectedTrack(null);
     setChatResetKey((prev) => prev + 1);
   };

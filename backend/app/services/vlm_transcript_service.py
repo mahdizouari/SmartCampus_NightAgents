@@ -1581,6 +1581,105 @@ def _strip_json_fences(raw_text: str) -> str:
     return cleaned.strip()
 
 
+def _salvage_truncated_vlm_json(text: str) -> dict[str, Any] | None:
+    """Attempt to close an object/array JSON payload truncated by max_tokens."""
+    start = text.find("{")
+    if start == -1:
+        return None
+    snippet = text[start:]
+
+    in_string = False
+    escape = False
+    stack: list[str] = []
+    # Track stack depth & index after each complete top-level or array-element boundary
+    last_clean_end = -1
+    last_clean_stack: list[str] = []
+
+    for idx, ch in enumerate(snippet):
+        if escape:
+            escape = False
+            continue
+        if in_string:
+            if ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if not stack:
+                break
+            expected = "{" if ch == "}" else "["
+            if stack[-1] == expected:
+                stack.pop()
+                if not stack:
+                    # Complete root object
+                    try:
+                        parsed = json.loads(snippet[: idx + 1])
+                        return parsed if isinstance(parsed, dict) else None
+                    except json.JSONDecodeError:
+                        return None
+                last_clean_end = idx + 1
+                last_clean_stack = list(stack)
+        elif ch == ",":
+            last_clean_end = idx
+            last_clean_stack = list(stack)
+
+    if last_clean_end <= 0:
+        return None
+
+    candidate = snippet[:last_clean_end].rstrip().rstrip(",")
+    closing = "".join("}" if opener == "{" else "]" for opener in reversed(last_clean_stack))
+    repaired = re.sub(r",\s*([}\]])", r"\1", candidate + closing)
+    try:
+        parsed = json.loads(repaired)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, dict):
+        parsed["_vlm_truncated"] = True
+        return parsed
+    return None
+
+
+def _parse_vlm_json_payload(raw_text: str) -> dict[str, Any]:
+    """Extract and parse a JSON object from VLM output, tolerating prose, fences, and truncation."""
+    text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, flags=re.IGNORECASE)
+    if fence_match:
+        candidate = fence_match.group(1).strip()
+    else:
+        first_brace = text.find("{")
+        if first_brace == -1:
+            raise ValueError("No JSON object found in VLM response.")
+        last_brace = text.rfind("}")
+        candidate = (
+            text[first_brace : last_brace + 1] if last_brace > first_brace else text[first_brace:]
+        )
+
+    for attempt in (candidate, re.sub(r",\s*([}\]])", r"\1", candidate)):
+        try:
+            parsed = json.loads(attempt)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    salvaged = _salvage_truncated_vlm_json(candidate)
+    if salvaged is not None:
+        logger.warning(
+            "VLM JSON output was truncated (len=%d) and salvaged with %d subjects.",
+            len(raw_text),
+            len(salvaged.get("subjects") or []),
+        )
+        return salvaged
+
+    raise ValueError("VLM response could not be parsed as a valid JSON object.")
+
+
 async def _call_vlm_openai_compatible(
     *,
     image_data_uri: str | None = None,
@@ -1632,7 +1731,7 @@ async def _call_vlm_openai_compatible(
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.0,
-        "max_tokens": 2048,
+        "max_tokens": 4096,
         "response_format": {"type": "json_object"},
     }
 
@@ -1659,14 +1758,24 @@ async def _call_vlm_openai_compatible(
             detail=f"Vision LLM provider returned error status {resp.status_code}.",
         )
 
+    raw_content = ""
+    finish_reason = None
     try:
         payload = resp.json()
-        raw_content = str(payload["choices"][0]["message"]["content"])
-        parsed_json = json.loads(_strip_json_fences(raw_content))
-        if not isinstance(parsed_json, dict):
-            raise ValueError("VLM response JSON root is not an object.")
+        choice = payload["choices"][0]
+        finish_reason = choice.get("finish_reason")
+        raw_content = str(choice["message"]["content"])
+        parsed_json = _parse_vlm_json_payload(raw_content)
         model_used = str(payload.get("model") or settings.VLM_MODEL)
     except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        logger.warning(
+            "VLM JSON parse failed (model=%s, finish_reason=%s, len=%d): head=%r tail=%r",
+            settings.VLM_MODEL,
+            finish_reason,
+            len(raw_content),
+            raw_content[:250],
+            raw_content[-200:] if len(raw_content) > 250 else "",
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Malformed JSON payload received from Vision LLM provider.",
@@ -1940,6 +2049,11 @@ def _assemble_validated_result(
             "No subject grades could be extracted automatically; manual entry required."
         )
 
+    if raw_data.get("_vlm_truncated"):
+        warnings.append(
+            "VLM JSON output was truncated and partially salvaged; manual verification recommended."
+        )
+
     ects_flag = bool(ects_validation and ects_validation.discrepancy_detected)
     needs_manual_review = (
         bool(low_conf_fields)
@@ -1947,6 +2061,7 @@ def _assemble_validated_result(
         or ects_flag
         or not subjects
         or min_conf < threshold
+        or bool(raw_data.get("_vlm_truncated"))
     )
     verification_status = "MISMATCH_RH" if (discrepancy_detected or ects_flag) else "PENDING"
 

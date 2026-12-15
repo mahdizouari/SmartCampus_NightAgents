@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.deps import create_access_token
 from app.schemas.transcript import ExtractedSubjectGrade
 from app.services.vlm_transcript_service import (
+    _parse_vlm_json_payload,
     compute_tunisian_bac_average,
     normalize_bac_section,
 )
@@ -474,3 +475,35 @@ def test_tunisian_bac_optional_subject_bonus_and_section_normalization():
         ),
     ]
     assert compute_tunisian_bac_average(subjects) == pytest.approx(15.50)
+
+
+def test_parse_vlm_json_payload_tolerates_prose_trailing_commas_and_truncation():
+    """Verify VLM JSON parser extracts fenced prose JSON, cleans commas, and salvages truncation."""
+    # 1. Leading prose + markdown fence + <think> block
+    prose_raw = (
+        "<think>analyzing</think>\nVoici le JSON extrait :\n"
+        '```json\n{"document_type": "RELEVE_UNIVERSITAIRE", "general_average": 14.2}\n```'
+    )
+    assert _parse_vlm_json_payload(prose_raw)["general_average"] == 14.2
+
+    # 2. Trailing commas before } and ]
+    comma_raw = '{"document_type": "RELEVE_BAC", "subjects": [{"name": "Maths", "grade": 15.0,},],}'
+    parsed_comma = _parse_vlm_json_payload(comma_raw)
+    assert parsed_comma["subjects"][0]["name"] == "Maths"
+
+    # 3. Truncated mid-subjects array (simulating max_tokens cut-off on dense university PDF)
+    truncated_raw = (
+        '{"document_type": "RELEVE_UNIVERSITAIRE", "diploma_stage": "L2", '
+        '"subjects": ['
+        '{"name": "Analyse", "grade": 13.5, "coefficient": 2.0}, '
+        '{"name": "Algèbre", "grade": 14.0, "coefficient": 2.0}, '
+        '{"name": "Base de données", "grade": 1'
+    )
+    salvaged = _parse_vlm_json_payload(truncated_raw)
+    assert salvaged["_vlm_truncated"] is True
+    assert len(salvaged["subjects"]) == 2
+    assert salvaged["subjects"][1]["name"] == "Algèbre"
+
+    # 4. Pure non-JSON still raises ValueError (-> 502 Bad Gateway)
+    with pytest.raises(ValueError):
+        _parse_vlm_json_payload("not valid json")

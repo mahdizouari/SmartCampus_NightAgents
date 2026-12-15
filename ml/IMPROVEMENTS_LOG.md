@@ -112,6 +112,23 @@ Central engineering log of every diagnosed issue, root cause, implemented fix, a
   - Documented the full 4-model ablation (`aya-v3` `63.66` → `qwen-v4.0` `62.68` → `qwen-v4.1` `73.23` → `qwen3:8b` `77.90`) proving data quality (`+10.55` pts) and showing that the highest-ROI path to `85+/100` is **Option B (Dialect-Bridge Adaptive CRAG)** + **Two-Component Retriever/Generator Eval**.
 - **Improvement:** `0.0%` hallucination in production and a clear, evidence-backed RAG enhancement roadmap.
 
+### 1.12 Full In-Conversation Memory, Clean IIT/GLID Catalog & "Nouvelle conversation" Session Reset
+- **Problem:** On `qwen3:8b`, `INQUIRE_PROGRAMS` / `FEE_AND_SCHOLARSHIP_INFO` turns still cleared `bounded_turns = []` (an old Aya anti-repetition workaround), preventing VISION from remembering earlier turns like `"wel GLid ?"` in the same chat; also `sendMessageStream` didn't persist `session_id`, and the catalog chunk printed raw `[IIT-ING-...]` codes without naming `GLID/ARSI/SDIA`.
+- **Root Cause:** Legacy Aya history-clearing rule in `llm_service.py`, missing `setStoredGuestSessionId` in `sendMessageStream`, and raw `prog.code` formatting in `vision_supervisor.py`.
+- **Solution:**
+  - Kept up to `16` history messages (`8` turns) across all academic turns in `backend/app/services/llm_service.py` (clearing only on pure social turns or explicit user corrections).
+  - Persisted `session_id` on both `sendMessage` and `sendMessageStream`, and added `chatService.startNewConversation()` in `frontend/src/services/chat-service.ts`, `page.tsx`, and `ChatContainer.tsx` so session memory resets **only** when clicking *"Nouvelle conversation"*.
+  - Cleaned `_load_school_catalog_fallback_chunks` in `vision_supervisor.py` (no raw DB codes, explicit `Institut International de Technologie — Sfax` + `GLID`, `ARSI`, `SDIA`).
+- **Improvement:** Seamless multi-turn recall within each conversation, clean session rotation on *"Nouvelle conversation"*, and complete IIT/GLID catalog answers.
+
+### 1.13 Resilient VLM Transcript JSON Extraction (`5_releve.pdf` `502 Malformed JSON` Fix)
+- **Problem:** Uploading a dense scanned transcript (`5_releve.pdf`) to `POST /api/v1/documents/extract-and-sync-transcript` with `qwen2.5vl:7b` returned `502 Bad Gateway: Malformed JSON payload received from Vision LLM provider.` without any diagnostic details in backend logs.
+- **Root Cause:** `_call_vlm_openai_compatible` in `backend/app/services/vlm_transcript_service.py` capped VLM output at `max_tokens=2048` (truncating multi-UE university transcripts mid-JSON) and ran strict `json.loads(_strip_json_fences(raw_content))` with no prose/fence extraction, trailing-comma cleanup, truncation salvage, or parse-failure logging.
+- **Solution:**
+  - Raised `max_tokens` to `4096` and added `_parse_vlm_json_payload` + `_salvage_truncated_vlm_json` in `backend/app/services/vlm_transcript_service.py` to strip `<think>`/prose wrappers, clean trailing commas, and salvage completed subjects/fields on truncated outputs (flagging `needs_manual_review = True` + warning).
+  - Added structured warning logs (`model`, `finish_reason`, `len`, `head`, `tail`) on any remaining parse failure.
+- **Improvement:** Dense scanned university/Bac transcripts (`15–30` modules) extract cleanly without brittle `502` failures while preserving strict HITL manual-review flags when truncated.
+
 ---
 
 ## 2. Planned Next Improvements (Roadmap)

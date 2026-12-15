@@ -109,6 +109,17 @@ flowchart TD
    - **BM25 / Sparse FTS (Exact Keyword Search):** Matches exact words, acronyms, and numbers (`GLID`, `ARSI`, `778 DT`, `234 €`) that dense embeddings can blur.
 3. **Hybrid RRF Fusion & CRAG Gate:** Combine **Dense Cosine (`0.55`)** + **BM25 Sparse (`0.45`)** using Reciprocal Rank Fusion ($\text{RRF}(d) = \sum \frac{w_i}{60 + \text{rank}_i(d)}$), then classify top-5 hits (`>= 0.55` `GROUNDED`, `0.25–0.55` `LOW_CONFIDENCE`, `< 0.25` `NO_MATCH`).
 
+### Synthèse Orale (FR) : Embedding, RAG, Chunking & Pourquoi RAG + SQL
+- **Type d'Embedding :** **Dense Multilingue (`BAAI/bge-m3`, 1024 dimensions)** — encode le sens des phrases en français, arabe, derja et anglais dans le même espace vectoriel (permettant au cross-lingue *"معاليم الدراسة"* ↔ *"frais de scolarité"* de matcher).
+- **Type de RAG :** **RAG Hybride + CRAG (Corrective RAG)** — combine **Dense Cosinus (55 %)** pour le sens + **Sparse BM25 (45 %)** pour les mots/sigles exacts (`GLID`, `ARSI`, `778 DT`) via **RRF**, avec **pré-filtrage par métadonnées** (`IIT` / `ISB` / `ISA`) et une **porte CRAG** (`>= 0.55` fiable, `0.25–0.55` prudence, `< 0.25` refus d'inventer).
+- **Type de Chunking :** **Récursif sensible à la structure + En-têtes contextuels** (`512` tokens, *overlap* `64` tokens / `12,5 %`) — respecte titres, paragraphes, tableaux et règles d'admission, et préfixe chaque chunk par `[École | Document | Section]`.
+- **Pourquoi un RAG en plus de PostgreSQL (BDD relationnelle) ?**
+  | Base Relationnelle (SQL) | RAG (`pgvector` + BM25) |
+  | :--- | :--- |
+  | Données **structurées** et transactionnelles : notes, crédits ECTS, créneaux d'entretien, statut dossier, catalogue. | Données **non structurées** : 125 pages/brochures officielles NAU, débouchés, descriptifs de modules, règlements. |
+  | Requêtes exactes (`WHERE school = 'IIT'`, calcul d'éligibilité & score). | Recherche par **sens** sur des questions ouvertes en français, arabe ou arabizi sans ré-entraîner le LLM. |
+  > *« PostgreSQL gère la vérité structurée et transactionnelle, tandis que le RAG (`pgvector`) permet au LLM de comprendre et citer en temps réel les brochures officielles sans halluciner. »*
+
 > **Files:** [`backend/app/services/chunking_service.py`](../backend/app/services/chunking_service.py) · [`backend/app/services/rag_retrieval_service.py`](../backend/app/services/rag_retrieval_service.py) · [`backend/app/services/rag_qa_service.py`](../backend/app/services/rag_qa_service.py) · [`backend/app/services/arabizi_normalizer.py`](../backend/app/services/arabizi_normalizer.py) · [`backend/scripts/scrape_nau_corpus.py`](../backend/scripts/scrape_nau_corpus.py) · [`backend/scripts/index_corpus.py`](../backend/scripts/index_corpus.py)
 
 ---
