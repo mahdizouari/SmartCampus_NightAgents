@@ -1465,16 +1465,18 @@ async def _handle_rag_hybrid_search(
     ):
         effective_categories = rag_retrieval_service.REGULATORY_RAG_CATEGORIES
 
-    res = await rag_retrieval_service.search_knowledge_base(
-        context.db,
-        query=params.query,
-        campus_scope=params.campus_scope,
-        category=params.category,
-        categories=effective_categories,
-        top_k=params.top_k,
-        min_score=params.min_score,
-        include_nau_common=params.include_nau_common,
-    )
+    rag_kwargs: dict[str, Any] = {
+        "query": params.query,
+        "campus_scope": params.campus_scope,
+        "category": params.category,
+        "top_k": params.top_k,
+        "min_score": params.min_score,
+        "include_nau_common": params.include_nau_common,
+    }
+    if effective_categories:
+        rag_kwargs["categories"] = effective_categories
+
+    res = await rag_retrieval_service.search_knowledge_base(context.db, **rag_kwargs)
     from app.services import rag_qa_service
 
     insufficient_grounding = (

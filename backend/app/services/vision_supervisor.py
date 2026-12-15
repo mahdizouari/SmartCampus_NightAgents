@@ -1390,15 +1390,14 @@ class VisionSupervisor:
                     search_knowledge_base,
                 )
 
-                rag_res = await search_knowledge_base(
-                    db_session,
-                    query=req_payload.message,
-                    campus_scope=effective_campus_scope,
-                    top_k=5,
-                    categories=(
-                        REGULATORY_RAG_CATEGORIES if settings.RAG_REGULATORY_ONLY else None
-                    ),
-                )
+                rag_kwargs: dict[str, Any] = {
+                    "query": req_payload.message,
+                    "campus_scope": effective_campus_scope,
+                    "top_k": 5,
+                }
+                if settings.RAG_REGULATORY_ONLY:
+                    rag_kwargs["categories"] = REGULATORY_RAG_CATEGORIES
+                rag_res = await search_knowledge_base(db_session, **rag_kwargs)
                 insufficient_grounding = (
                     not rag_res.hits
                     or rag_res.crag_status == "NO_MATCH"
