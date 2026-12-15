@@ -110,6 +110,17 @@ class ChatService {
     this.memoryHistory = [];
   }
 
+  public startNewConversation(): void {
+    this.memoryHistory = [];
+    if (typeof window !== 'undefined') {
+      const freshSid =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-0000-4000-8000-000000000000`.slice(0, 36);
+      apiClient.setStoredGuestSessionId(freshSid);
+    }
+  }
+
   public appendMessage(msg: ChatMessage): void {
     this.memoryHistory = [...this.memoryHistory, msg];
   }
@@ -151,6 +162,10 @@ class ChatService {
         { timeoutMs: 130000 },
       );
 
+      const returnedSid = res.sessionId || res.session_id;
+      if (returnedSid) {
+        apiClient.setStoredGuestSessionId(returnedSid);
+      }
       const botMsg = mapChatResponseToMessage(res);
       this.appendMessage(botMsg);
       return botMsg;
@@ -241,6 +256,10 @@ class ChatService {
             accumulatedText += evt.content;
             callbacks.onToken(evt.content);
           } else if (evt.type === 'done' && evt.payload) {
+            const returnedSid = evt.payload.sessionId || evt.payload.session_id;
+            if (returnedSid) {
+              apiClient.setStoredGuestSessionId(returnedSid);
+            }
             finalMsg = mapChatResponseToMessage(evt.payload);
           } else if (evt.type === 'error') {
             throw new Error(evt.detail || 'SSE stream error');

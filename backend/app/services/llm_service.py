@@ -1290,21 +1290,26 @@ def _build_messages(
                 f"- Synthèse glissante de l'orientation (<= 300 tokens) : {rolling_summary}\n"
             )
 
-    # Context window bounded: last 6-8 turns (12-16 messages max, oldest to newest).
-    # Pure closing/gratitude turns, user corrections, and direct RAG program/fee/requirement
-    # queries omit old assistant RAG paragraphs to prevent 8B copy-paste repetition loops.
-    if conv_turn_kind in {"greeting", "acknowledgement", "gratitude"} or (
-        formatted_chunks
-        and (
-            is_user_correction
-            or intent in {"INQUIRE_PROGRAMS", "FEE_AND_SCHOLARSHIP_INFO", "ADMISSION_REQUIREMENTS"}
-        )
-    ):
+    # Context window bounded: last 8 turns (16 messages max, oldest to newest).
+    # Only pure social turns (greetings/thanks) or explicit user corrections reset the
+    # assistant RAG history; normal academic turns preserve full conversational memory.
+    # Social turns ("ok", "merci") keep the recent exchange so VISION stays in context
+    # instead of re-introducing itself; only explicit user corrections reset RAG history.
+    raw_history = history_turns if history_turns is not None else (payload.history or [])
+    if formatted_chunks and is_user_correction:
         bounded_turns: list[Any] = []
+    elif conv_turn_kind in {"greeting", "acknowledgement", "gratitude"}:
+        bounded_turns = list(raw_history[-6:])
     else:
-        raw_history = history_turns if history_turns is not None else (payload.history or [])
-        max_hist = 4 if formatted_chunks else 16
+        max_hist = 16
         bounded_turns = list(raw_history[-max_hist:])
+    if conv_turn_kind in {"acknowledgement", "gratitude"} and bounded_turns:
+        system_content += (
+            "\n[CONTINUITÉ DE CONVERSATION]\n"
+            "- La conversation est déjà en cours : ne salue PAS de nouveau et ne te "
+            "re-présente PAS. Réagis brièvement en lien avec le dernier échange "
+            "(ex. proposer l'étape suivante logique).\n"
+        )
     if (
         bounded_turns
         and (
@@ -1459,8 +1464,24 @@ def _generate_deterministic_fallback_reply(
 
     if citations:
         top = citations[0]
+        snippet = (top.snippet or "").strip()
+        if snippet.startswith("{") and "'slots'" in snippet:
+            # Never dump raw tool dicts to users (core.slot read-only lookup)
+            if "'total_available': 0" in snippet:
+                return (
+                    "Aucun créneau d'entretien n'est disponible pour le moment. La date de "
+                    "votre entretien sera fixée par le Responsable NAU après la soumission de "
+                    "votre dossier ; vous pouvez aussi consulter les créneaux via le bouton "
+                    "« Choisir un créneau »."
+                )
+            return (
+                "Des créneaux d'entretien sont disponibles : cliquez sur « Choisir un "
+                "créneau » pour les consulter et réserver."
+            )
+        if snippet.startswith(("{", "[")):
+            snippet = ""
         return (
-            f"Selon la source officielle ({top.documentTitle}) : {top.snippet or ''}\n\n"
+            f"Selon la source officielle ({top.documentTitle}) : {snippet}\n\n"
             "Souhaitez-vous vérifier votre éligibilité ou comparer les parcours IIT et ISB ?"
         ).strip()
 

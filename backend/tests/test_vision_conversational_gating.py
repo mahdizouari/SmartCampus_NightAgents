@@ -107,8 +107,9 @@ def test_build_messages_uses_conversational_directive_and_isolates_prior_history
         )
         assert expected_marker in msgs[0]["content"]
         assert "Aucun extrait spécifique fourni pour ce tour" not in msgs[0]["content"]
-        # Only system + current user message (no old Arabizi/RAG history bleed)
-        assert len(msgs) == 2
+        assert "CONTINUITÉ DE CONVERSATION" in msgs[0]["content"]
+        # Social turns preserve up to 6 prior turns (system + 2 prior turns + current message)
+        assert len(msgs) == 4
         assert msgs[-1] == {"role": "user", "content": prompt}
 
 

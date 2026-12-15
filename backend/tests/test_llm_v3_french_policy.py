@@ -55,14 +55,14 @@ def test_build_messages_compacts_history_on_rag_turns() -> None:
         ],
     )
     msgs = _build_messages(req, "fr", "French", "GENERAL_ORIENTATION")
-    # system + max 4 history messages + current user message = 6
-    assert len(msgs) <= 6
+    # system + max 16 history messages + current user message = 18
+    assert len(msgs) <= 18
     assistant_hist = [m["content"] for m in msgs[1:-1] if m["role"] == "assistant"]
     assert assistant_hist and len(assistant_hist[-1]) <= 900
     assert not assistant_hist[-1].endswith("...")
 
     fee_msgs = _build_messages(req, "fr", "French", "FEE_AND_SCHOLARSHIP_INFO")
-    assert len(fee_msgs) == 2
+    assert len(fee_msgs) == 8
 
 
 def test_score_response_arabizi_v3_french_output(monkeypatch) -> None:

@@ -725,7 +725,17 @@ async def _load_school_catalog_fallback_chunks(
             continue
 
         school_label = school_names.get(scope, scope)
-        lines = [f"Formations officielles actives à {school_label} (Groupe NAU Sfax) :"]
+        lines = [
+            f"Formations officielles actives à {school_label} (Groupe NAU Sfax) "
+            "(ne cite aucun code technique brut dans ta réponse) :"
+        ]
+        if scope == "IIT":
+            lines.append(
+                "Note officielle IIT (Institut International de Technologie — Sfax) : "
+                "le Cycle Ingénieur Génie Informatique inclut les spécialités GLID "
+                "(Génie Logiciel et Informatique Décisionnelle), ARSI (Administration "
+                "Réseaux et Sécurité Informatique) et SDIA (Science des Données et IA)."
+            )
         if scope in {"ISB", "ISA"} and _ENGINEERING_TERM_RE.search(user_message):
             lines.append(
                 f"IMPORTANT — Limite institutionnelle : {school_label} ne propose PAS de "
@@ -735,8 +745,8 @@ async def _load_school_catalog_fallback_chunks(
         for prog in programs:
             desc = f" — {prog.description.strip()}" if prog.description else ""
             lines.append(
-                f"- {prog.title} ({prog.code}, niveau {prog.degree_level}, "
-                f"durée {prog.duration_years} ans){desc}"
+                f"- {prog.title} ({prog.code}, {prog.degree_level}, "
+                f"{prog.duration_years} ans){desc}"
             )
         content = "\n".join(lines)
         chunks.append(
