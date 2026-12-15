@@ -465,6 +465,7 @@ async def search_chunks_dense(
     query: str,
     school_scope: str | None = None,
     category: str | None = None,
+    categories: Sequence[str] | None = None,
     top_k: int = 5,
     min_score: float | None = None,
     include_nau_common: bool = True,
@@ -509,7 +510,12 @@ async def search_chunks_dense(
         )
         stmt = stmt.where(CorpusDocument.school.in_(allowed_schools))
 
-    if category:
+    normalized_categories = [
+        str(c).strip() for c in (categories or ()) if c is not None and str(c).strip()
+    ]
+    if normalized_categories:
+        stmt = stmt.where(CorpusDocument.category.in_(normalized_categories))
+    elif category:
         stmt = stmt.where(CorpusDocument.category == category.strip())
 
     stmt = stmt.order_by(cosine_dist.asc()).limit(top_k)

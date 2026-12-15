@@ -96,9 +96,11 @@ def _derive_title_from_filename(school: str, file_name: str) -> str:
 
 def _infer_category_from_filename(file_name: str) -> str:
     lower = file_name.lower()
-    if any(k in lower for k in ("frais", "fee", "tarif", "bourse")):
+    if any(k in lower for k in ("reglement", "règlement")):
+        return DocumentCategoryEnum.REGLEMENT.value
+    if any(k in lower for k in ("frais", "fee", "tarif")):
         return DocumentCategoryEnum.FEES_SCHEDULE.value
-    if any(k in lower for k in ("reglement", "règlement", "admission", "inscription")):
+    if any(k in lower for k in ("admission", "inscription", "bourse")):
         return DocumentCategoryEnum.ADMISSION_RULES.value
     if any(k in lower for k in ("faq",)):
         return DocumentCategoryEnum.FAQ.value

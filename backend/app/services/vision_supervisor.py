@@ -1054,6 +1054,84 @@ class VisionSupervisor:
         user_message = str(state.get("user_message") or "")
         is_no_rag_turn = llm_mod.is_no_rag_conversational_turn(user_message)
 
+        # Bounded Control Loop (M. Taoufik BDR vs BDV): execute run_bounded_control_loop
+        # when AGENT_BDR_FIRST_ROUTING=True and no explicit requested_tool_calls were passed.
+        if (
+            not requested_tools
+            and self.auto_select_tools
+            and not is_no_rag_turn
+            and not state.get("needs_reformulation")
+            and not state.get("input_blocked")
+            and not (
+                sub_agent == "1.2_Librarian"
+                and req_payload is not None
+                and bool(req_payload.context_chunks)
+            )
+            and settings.AGENT_BDR_FIRST_ROUTING
+            and hasattr(dispatcher, "run_bounded_control_loop")
+        ):
+            try:
+                from app.services.agent_tools_service import is_empty_tool_result_data
+
+                loop_res = await dispatcher.run_bounded_control_loop(  # type: ignore[attr-defined]
+                    sub_agent=sub_agent,
+                    message=user_message,
+                    intent=str(state.get("intent") or "GENERAL_ORIENTATION"),
+                    campus_scope=context.campus_scope,
+                    context=context,
+                    declared_facts=state.get("declared_facts"),
+                    allowed_tools=sub_cfg.allowed_tools,
+                    action_guard=guard,
+                )
+                loop_records = [rec.model_dump() for rec in loop_res.records]
+                loop_chunks: list[dict[str, Any]] = []
+                loop_gate_prompt: ActionPrompt | None = None
+                rag_tool_meta["control_loop_iterations"] = loop_res.iterations_executed
+                rag_tool_meta["data_sources_used"] = list(loop_res.data_sources_used)
+
+                for rec, exec_result in zip(loop_res.records, loop_res.results, strict=False):
+                    if rec.status == "BLOCKED_AUTH" and loop_gate_prompt is None:
+                        loop_gate_prompt = "AUTH_REQUIRED"
+                    if not exec_result.ok:
+                        continue
+                    if loop_gate_prompt is None and exec_result.action_prompt is not None:
+                        loop_gate_prompt = exec_result.action_prompt
+                    if rec.tool_name == "rag_hybrid_search_tool" and isinstance(
+                        exec_result.data, dict
+                    ):
+                        rag_tool_meta["executed"] = True
+                        rag_tool_meta["crag_status"] = exec_result.data.get("crag_status")
+                        rag_tool_meta["has_grounding"] = exec_result.data.get("has_grounding")
+                        loop_chunks.extend(cit.model_dump() for cit in exec_result.citations)
+                        continue
+                    loop_chunks.extend(cit.model_dump() for cit in exec_result.citations)
+                    if (
+                        not exec_result.citations
+                        and exec_result.data is not None
+                        and not is_empty_tool_result_data(exec_result.data)
+                    ):
+                        source_label = (
+                            exec_result.source_attribution
+                            or rec.source_attribution
+                            or "Catalogue PostgreSQL NAU"
+                        )
+                        loop_chunks.append(
+                            {
+                                "id": f"tool-{rec.tool_name}",
+                                "documentTitle": source_label,
+                                "source_document": source_label,
+                                "snippet": str(exec_result.data)[:500],
+                                "chunk_id": f"tool-{rec.tool_name}",
+                            }
+                        )
+                return loop_records, loop_chunks, loop_gate_prompt, rag_tool_meta
+            except Exception as exc:
+                logger.warning(
+                    "Bounded control loop failed for %s (%s); falling back to SA-70.",
+                    sub_agent,
+                    exc,
+                )
+
         # SA-70: Dynamic tool selection when no explicit requested_tool_calls were passed
         if (
             not requested_tools
@@ -1307,13 +1385,19 @@ class VisionSupervisor:
         ):
             try:
                 from app.services import rag_qa_service
-                from app.services.rag_retrieval_service import search_knowledge_base
+                from app.services.rag_retrieval_service import (
+                    REGULATORY_RAG_CATEGORIES,
+                    search_knowledge_base,
+                )
 
                 rag_res = await search_knowledge_base(
                     db_session,
                     query=req_payload.message,
                     campus_scope=effective_campus_scope,
                     top_k=5,
+                    categories=(
+                        REGULATORY_RAG_CATEGORIES if settings.RAG_REGULATORY_ONLY else None
+                    ),
                 )
                 insufficient_grounding = (
                     not rag_res.hits
