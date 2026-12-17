@@ -26,6 +26,7 @@ from app.core.deps import decode_hs256_jwt
 from app.core.rate_limit import enforce_guest_chat_rate_limit
 from app.schemas.voice_note import (
     CampusScope,
+    VoiceNoteHealthResponse,
     VoiceNoteMode,
     VoiceNoteProcessRequest,
     VoiceNoteProcessResponse,
@@ -50,6 +51,17 @@ def _resolve_guest_cookie_session_id(request: Request) -> str | None:
         return str(verify_signed_guest_cookie_token(cookie_token))
     except HTTPException:
         return None
+
+
+@router.get(
+    "/health",
+    response_model=VoiceNoteHealthResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Check Whisper STT engine readiness (faster-whisper / HTTP / mock)",
+)
+async def get_voice_notes_health() -> VoiceNoteHealthResponse:
+    """Expose local/remote Whisper engine status, model name, VAD, and cache readiness."""
+    return whisper_service.get_whisper_health()
 
 
 @router.post(

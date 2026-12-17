@@ -210,7 +210,7 @@ _AVERAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _COMPARISON_CUES_RE = re.compile(
     r"\b(?:compar\w*|diff[ée]rence|versus|vs\.?|plut[ôo]t\s+que|ou\s+bien|"
-    r"walla|wala|far9|khir\s+men|5ir\s+men)\b|الفرق|مقارنة|ولا|خير\s+من",
+    r"walla|wala|far9|khir\s+men|5ir\s+men)\b|الفرق|فرق|مقارنة|ولا|خير\s+من",
     re.IGNORECASE,
 )
 _CATALOG_LIST_CUES_RE = re.compile(
@@ -221,8 +221,15 @@ _CATALOG_LIST_CUES_RE = re.compile(
     r"(?:fili[èe]res?|formations?|programmes?|sp[ée]cialit[ée]s?|licences|mast[èe]res|masters)\s+"
     r"(?:d['’]ing[ée]nieur\w*\s+)?"
     r"(?:disponibles?|propos[ée]e?s?|de\s+l['’]|d['’]|[àa]\s+l['’])|"
+    r"(?:what\s+are\s+(?:the\s+)?|which\s+|list\s+(?:of\s+)?(?:all\s+)?)"
+    r"(?:(?:engineering|computer|business|architecture)\s+)?"
+    r"(?:programs?|tracks?|degrees?|majors?|fili[èe]res?|courses?)|"
+    r"(?:programs?|tracks?|degrees?|majors?|courses?)\s+"
+    r"(?:available|offered|that\s+offers?|(?:at|of)\s+(?:iit|isb|isa))|"
     r"(?:chnowa|chnouma|chnoua|chnouwa)\s+(?:les\s+)?"
     r"(?:fili[èe]res?|formations?|sp[ée]cialit[ée]s?|programmes?|licences?|mast[èe]res?|masters?))\b|"
+    r"(?:تقدم|تقرّي|تقري|فيها|عندها)\s+(?:كـ\s*)?(?:des\s+)?"
+    r"(?:formations?|fili[èe]res?|programmes?|تخصصات|شعب|اختصاصات)|"
     r"(?:قائمة|ما\s+هي|شنوة|شنية|شنيما|شنوما)\s+"
     r"(?:الشعب|التخصصات|التكوينات|البرامج|الاختصاصات|الفروع|"
     r"الفيليارات|فيليارات|الفورماسيونات|فورماسيونات|السباسياليتيات|سباسياليتيات)|"
@@ -239,6 +246,7 @@ _OFF_CATALOG_CONCEPT_RE = re.compile(
 )
 _FEE_OR_PREREQ_CUES_RE = re.compile(
     r"\b(?:frais|tarif\w*|prix|co[ûu]t|scolarit[ée]|pr[ée]requis|"
+    r"tuition|fees?|price|pricing|cost|prerequisites?|requirements?|"
     r"conditions?\s+d['’](?:acc[èe]s|admission)|seuil\w*|campagne\w*|"
     r"9adech|b9adech|be9adech|gaddech|2addech)\b|"
     r"قداش|بقداش|معاليم|مصاريف|تكلفة|رسوم|شروط",
@@ -258,6 +266,7 @@ _SUBMIT_CUES_RE = re.compile(
 _REGULATORY_POLICY_CUES_RE = re.compile(
     r"\b(?:r[èe]glement|discipline|absence\w*|sanction\w*|[ée]quivalence\w*|bourse\w*|"
     r"r[èe]gle\w*\s+d['’](?:admission|examen|passage|validation)|proc[ée]dure\w*|"
+    r"regulation\w*|internal\s+rules?|policy|policies|scholarship\w*|exam\s+rules?|"
     r"inpdp|loi\s+2004|vie\s+[ée]tudiante|club\w*|stage\w*|accr[ée]ditation|habilit\w*|"
     r"qanoun|9anoun|reglement|min7a|bourses?)\b|"
     r"نظام\s+داخلي|قانون|معادلة|منحة|منح|غيابات|تأديب|حياة\s+طلابية|شروط\s+عامة",
@@ -414,7 +423,8 @@ def _extract_program_codes_from_text(
 def _extract_requested_degree_level(message: str) -> DegreeLevel | None:
     """Infer an optional catalog degree_level filter for listing queries (e.g. 'les licences')."""
     if re.search(
-        r"\b(?:formations?|fili[èe]res?|programmes?|cycles?)\s+d['’]ing[ée]nieur\w*\b",
+        r"\b(?:formations?|fili[èe]res?|programmes?|cycles?)\s+d['’]ing[ée]nieur\w*\b|"
+        r"\b(?:engineering\s+(?:programs?|courses?|tracks?|degrees?)|in\s+engineering)\b",
         message,
         re.IGNORECASE,
     ):
@@ -756,17 +766,28 @@ def catalog_chunks_ground_query(query: str, chunks: list[dict[str, Any]]) -> boo
     return True
 
 
+def _extract_mentioned_schools(text_val: str) -> list[SchoolCodeLower]:
+    """Return all distinct NAU schools explicitly mentioned in text_val."""
+    lower = text_val.lower()
+    mentioned: list[SchoolCodeLower] = []
+    if re.search(r"\biit\b", lower) or "المعهد الدولي للتكنولوجيا" in text_val:
+        mentioned.append("iit")
+    if re.search(r"\bisb\b", lower) or "مدرسة الأعمال" in text_val:
+        mentioned.append("isb")
+    if re.search(r"\bisa\b", lower) or "الهندسة المعمارية" in text_val:
+        mentioned.append("isa")
+    return mentioned
+
+
 def _extract_school_from_text(
     text_val: str,
     fallback_scope: str | None = None,
 ) -> SchoolCodeLower | None:
-    lower = text_val.lower()
-    if re.search(r"\biit\b", lower) or "المعهد الدولي للتكنولوجيا" in text_val:
-        return "iit"
-    if re.search(r"\bisb\b", lower) or "مدرسة الأعمال" in text_val:
-        return "isb"
-    if re.search(r"\bisa\b", lower) or "الهندسة المعمارية" in text_val:
-        return "isa"
+    mentioned = _extract_mentioned_schools(text_val)
+    if len(mentioned) == 1:
+        return mentioned[0]
+    if len(mentioned) >= 2:
+        return None
     return _normalize_school_code(fallback_scope)
 
 
@@ -2906,6 +2927,7 @@ class AgentToolDispatcher:
         has_live_db = bool(context is not None and isinstance(context.db, AsyncSession))
         has_any_db = bool(context is not None and context.db is not None)
 
+        mentioned_schools = _extract_mentioned_schools(message)
         school_code = _extract_school_from_text(message, fallback_scope=campus_scope)
         program_codes = _extract_program_codes_from_text(message, school_code=school_code)
         declared_avg = _extract_average_from_text(message)
@@ -2951,11 +2973,29 @@ class AgentToolDispatcher:
                     )
                 )
             elif (
-                _CATALOG_LIST_CUES_RE.search(message)
+                (
+                    _CATALOG_LIST_CUES_RE.search(message)
+                    or (
+                        not program_codes
+                        and _FEE_OR_PREREQ_CUES_RE.search(message)
+                        and (
+                            _extract_requested_degree_level(message) is not None
+                            or school_code is not None
+                        )
+                    )
+                    or (
+                        not program_codes
+                        and _COMPARISON_CUES_RE.search(message)
+                        and len(mentioned_schools) >= 2
+                    )
+                )
                 and has_live_db
                 and "list_school_programs_tool" in allowed_set
             ):
-                list_args: dict[str, Any] = {"school_code": school_code, "limit": 15}
+                list_args: dict[str, Any] = {
+                    "school_code": school_code,
+                    "limit": 25 if school_code is None else 15,
+                }
                 req_degree = _extract_requested_degree_level(message)
                 if req_degree is not None:
                     list_args["degree_level"] = req_degree
@@ -3079,11 +3119,29 @@ class AgentToolDispatcher:
                     )
                 )
             elif (
-                _CATALOG_LIST_CUES_RE.search(message)
+                (
+                    _CATALOG_LIST_CUES_RE.search(message)
+                    or (
+                        not program_codes
+                        and _FEE_OR_PREREQ_CUES_RE.search(message)
+                        and (
+                            _extract_requested_degree_level(message) is not None
+                            or school_code is not None
+                        )
+                    )
+                    or (
+                        not program_codes
+                        and _COMPARISON_CUES_RE.search(message)
+                        and len(mentioned_schools) >= 2
+                    )
+                )
                 and has_live_db
                 and "list_school_programs_tool" in allowed_set
             ):
-                list_args: dict[str, Any] = {"school_code": school_code, "limit": 15}
+                list_args: dict[str, Any] = {
+                    "school_code": school_code,
+                    "limit": 25 if school_code is None else 15,
+                }
                 req_degree = _extract_requested_degree_level(message)
                 if req_degree is not None:
                     list_args["degree_level"] = req_degree

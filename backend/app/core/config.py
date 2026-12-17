@@ -120,6 +120,11 @@ class Settings(BaseSettings):
     WHISPER_MODEL: str = "whisper-large-v3"
     WHISPER_BASE_URL: str = ""  # Defaults to local :8001/v1 or LLM_BASE_URL
     WHISPER_TIMEOUT_SECONDS: float = 60.0
+    WHISPER_ENGINE: str = "auto"  # auto | faster_whisper | http
+    WHISPER_DEVICE: str = "cpu"  # cpu | cuda | auto
+    WHISPER_COMPUTE_TYPE: str = "int8"  # int8 | float16 | float32
+    WHISPER_VAD_FILTER: bool = True
+    WHISPER_BEAM_SIZE: int = 5
 
     # Binary File & Object Storage Adapter Settings (SA-50)
     STORAGE_ROOT: str = "storage"

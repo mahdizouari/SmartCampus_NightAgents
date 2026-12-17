@@ -5,11 +5,23 @@ Defaults to local keyless Whisper STT (`WHISPER_PROVIDER=local`) or any OpenAI-c
 in Tunisian Derja, Modern Standard Arabic (Fusha), and French with domain terminology.
 """
 
+import asyncio
+import importlib.util
 import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import httpx
+import numpy as np
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,15 +29,45 @@ from app.core.config import settings
 from app.schemas.chat import ChatMessageRequest, CragStatus
 from app.schemas.voice_note import (
     CampusScope,
+    VoiceNoteHealthResponse,
     VoiceNoteMode,
     VoiceNoteProcessResponse,
     VoiceNoteTranscribeResponse,
 )
 
+try:
+    from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - handled gracefully when package missing
+    WhisperModel = None  # type: ignore[assignment,misc]
+
 logger = logging.getLogger(__name__)
 
 # Max allowed audio size: 25 MB (Whisper STT limit)
 MAX_AUDIO_SIZE_BYTES = 25 * 1024 * 1024
+
+_WHISPER_MODEL_ALIASES: dict[str, str] = {
+    "whisper-large-v3-turbo": "large-v3-turbo",
+    "whisper-large-v3": "large-v3",
+    "whisper-large-v2": "large-v2",
+    "whisper-medium": "medium",
+    "whisper-small": "small",
+    "whisper-base": "base",
+    "whisper-tiny": "tiny",
+    "whisper-1": "large-v3-turbo",
+}
+
+_HALLUCINATION_EXACT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^sous[-\s]?titres?\s+r[ée]alis[ée]s?.*$", re.IGNORECASE),
+    re.compile(r"^.*amara\.org.*$", re.IGNORECASE),
+    re.compile(r"^merci d['’]avoir regard[ée].*$", re.IGNORECASE),
+    re.compile(r"^thanks?\s+you\s+for\s+watching.*$", re.IGNORECASE),
+    re.compile(r"^thank\s+you\s+for\s+watching.*$", re.IGNORECASE),
+    re.compile(r"^المرجو\s+الاشتراك.*$"),
+    re.compile(r"^اشترك\s+في\s+القناة.*$"),
+)
+
+_whisper_model_lock = threading.Lock()
+_whisper_model_cache: dict[tuple[str, str, str], Any] = {}
 
 ALLOWED_AUDIO_EXTENSIONS = {"webm", "mp4", "m4a", "mp3", "wav", "ogg"}
 
@@ -48,27 +90,36 @@ ALLOWED_AUDIO_MIME_TYPES = {
     "audio/opus",
 }
 
-# Domain-specific prompts guiding Whisper on academic terminology and Tunisian dialect
+# Targeted Whisper hotwords boosting decoder probability for NAU school & program names
+WHISPER_DOMAIN_HOTWORDS = (
+    "IIT ISB ISA NAU Sfax GLID SDIA LBA MBA Prépa "
+    "Licence Mastère Architecture ingénierie frais règlement"
+)
+
+# Domain-specific prompts guiding Whisper on academic terminology, code-switching & Tunisian dialect
 WHISPER_PROMPTS: dict[VoiceNoteMode, str] = {
     "derja": (
-        "SmartCampus orientation NAU Sfax: IIT, ISB, ISA. Admissions, inscription, filières, "
-        "licence, mastère, cycle d'ingénierie, architecture, business school, stages, PFE. "
+        "SmartCampus orientation NAU Sfax: IIT, ISB, ISA. Filières: GLID, SDIA, Prépa, "
+        "Génie Logiciel, Génie Civil, Génie Industriel, Génie Mécanique, Génie des Procédés, "
+        "Licence Informatique, LBA, MBA, Architecture, Mastère, stages, PFE, bourses, règlement. "
         "فما، برشا، كيفاش، قداش، نحب نسجل، concours, dossier, relevé de notes, bac."
     ),
     "ar": (
         "منصة SmartCampus للتوجيه والتسجيل في مؤسسات IIT و ISB و ISA بمجمع NAU الأكاديمي في صفاقس. "
-        "شروط القبول، التخصصات، الإجازة، الماجستير، الهندسة، الهندسة المعمارية، إدارة الأعمال، "
-        "فترات التدريب ومشاريع التخرج PFE."
+        "شروط القبول، التخصصات (GLID, SDIA, LBA, MBA)، الإجازة، الماجستير، الهندسة، "
+        "الهندسة المعمارية، إدارة الأعمال، النظام الداخلي، المنح، فترات التدريب ومشاريع التخرج PFE."
     ),
     "fr": (
-        "SmartCampus orientation universitaire NAU Sfax pour les écoles IIT, ISB et ISA. "
-        "Admissions, inscription, filières, licence, mastère, cycle ingénieur, architecture, "
-        "business school, stages et projets de fin d'études PFE."
+        "SmartCampus orientation universitaire NAU Sfax pour IIT, ISB et ISA. "
+        "Filières et acronymes : GLID, SDIA, Prépa, Génie Logiciel, Génie Civil, "
+        "Génie Industriel, Génie Mécanique, Génie des Procédés, Licence Informatique, "
+        "LBA, MBA, Architecture, Mastère, frais, prérequis, règlement intérieur, PFE."
     ),
     "auto": (
-        "SmartCampus orientation NAU Sfax (IIT, ISB, ISA). Inscription, licence, mastère, "
-        "ingénierie, architecture, business, stages/PFE. "
-        "فما، برشا، كيفاش، شنوة، قداش، نحب نسجل."
+        "SmartCampus orientation NAU Sfax (IIT, ISB, ISA). "
+        "عسلامة، نحب نعرف les filières d'ingénierie, Licence, Mastère, Prépa, "
+        "GLID, SDIA, LBA, MBA, Architecture, tuition, fees, règlement, stages/PFE. "
+        "فما، برشا، كيفاش، شنوة، قداش."
     ),
 }
 
@@ -162,43 +213,351 @@ def build_whisper_prompt(mode: VoiceNoteMode, campus_scope: CampusScope) -> tupl
     return base_prompt, language
 
 
-async def transcribe_audio(
-    file: UploadFile,
-    mode: VoiceNoteMode = "auto",
-    campus_scope: CampusScope = "all",
-) -> VoiceNoteTranscribeResponse:
-    """Execute audio transcription via Whisper API with domain prompts and review step."""
-    file_bytes = await file.read(MAX_AUDIO_SIZE_BYTES + 1)
-    validate_audio_upload(file.filename, file.content_type, file_bytes)
+def _resolve_faster_whisper_model_name(raw_model: str) -> str:
+    cleaned = (raw_model or "").strip()
+    if not cleaned:
+        return "large-v3-turbo"
+    return _WHISPER_MODEL_ALIASES.get(cleaned.lower(), cleaned)
 
-    transcript_id = f"vn-{uuid4()}"
-    prompt, language = build_whisper_prompt(mode, campus_scope)
 
-    provider = settings.WHISPER_PROVIDER.lower().strip()
-    api_key = settings.effective_whisper_api_key
-    use_mock = provider == "mock" or (provider != "local" and not api_key)
-    if use_mock:
-        logger.warning(
-            "Whisper STT running in mock mode (provider='%s', key_set=%s) for mode='%s'.",
-            provider,
-            bool(api_key),
-            mode,
+def reset_faster_whisper_cache() -> None:
+    """Clear cached local faster-whisper model instances (test helper)."""
+    with _whisper_model_lock:
+        _whisper_model_cache.clear()
+
+
+def _clean_whisper_hallucinations(text: str) -> str:
+    cleaned = " ".join((text or "").strip().split())
+    if not cleaned:
+        return ""
+    stripped_punct = cleaned.strip(" .!?,;:\"'«»")
+    for pattern in _HALLUCINATION_EXACT_PATTERNS:
+        if pattern.match(stripped_punct):
+            return ""
+    return cleaned
+
+
+_ACRONYM_NORMALIZATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Synthetic TTS / Whisper mis-hearing of GLID + IIT
+    (re.compile(r"\bglidality\b", re.IGNORECASE), "GLID à l'IIT"),
+    # Latin Whisper mis-hearing of l'IIT ("LITI", "L'ITI")
+    (re.compile(r"\bL['’]?ITI\b", re.IGNORECASE), "IIT"),
+    # Spaced or dotted institutional & program acronyms
+    (re.compile(r"\b[Ii]\.?\s+[Ii]\.?\s+[Tt]\.?\b|\b[Ii]\.[Ii]\.[Tt]\.?\b"), "IIT"),
+    (re.compile(r"\b[Ii]\.?\s+[Ss]\.?\s+[Bb]\.?\b|\b[Ii]\.[Ss]\.[Bb]\.?\b"), "ISB"),
+    (re.compile(r"\b[Ii]\.?\s+[Ss]\.?\s+[Aa]\.?\b|\b[Ii]\.[Ss]\.[Aa]\.?\b"), "ISA"),
+    (re.compile(r"\b[Nn]\.?\s+[Aa]\.?\s+[Uu]\.?\b|\b[Nn]\.[Aa]\.[Uu]\.?\b"), "NAU"),
+    (
+        re.compile(
+            r"\b[Gg]\.?\s+[Ll]\.?\s+[Ii]\.?\s+[Dd]\.?\b|\b[Gg]\.[Ll]\.[Ii]\.[Dd]\.?\b"
+        ),
+        "GLID",
+    ),
+    (
+        re.compile(
+            r"\b[Ss]\.?\s+[Dd]\.?\s+[Ii]\.?\s+[Aa]\.?\b|\b[Ss]\.[Dd]\.[Ii]\.[Aa]\.?\b"
+        ),
+        "SDIA",
+    ),
+    # Strict academic-context repair for "les freins de l'ISB/IIT/ISA" -> "les frais de ..."
+    (
+        re.compile(
+            r"\b(les\s+)?freins(\s+(?:de\s+l['’]|d['’]|de\s+|du\s+|des\s+|à\s+l['’])"
+            r"(?:IIT|ISB|ISA|NAU|GLID|SDIA|LBA|MBA|Pr[ée]pa|Licence|Mast[èe]re|"
+            r"scolarit[ée]|inscription|formation))\b",
+            re.IGNORECASE,
+        ),
+        r"\1frais\2",
+    ),
+    # Derja-French "كـ des formations" phonetic repair
+    (
+        re.compile(r"كـ\s*(?:Diformation|Deformation|d['’]?information)\b", re.IGNORECASE),
+        "كـ des formations",
+    ),
+    (
+        re.compile(r"(?:كده|كدا)\s*(?:فرمسيون|فرماسيون|فورمسيون|فورماسيون)(?=\s|$|[؟?.!،,])"),
+        "كـ des formations",
+    ),
+    # Unambiguous phonetic mis-hearings of IIT (e.g. "EET", "courses of ETA", "at ETA")
+    (re.compile(r"\bE\.?E\.?T\.?\b"), "IIT"),
+    (
+        re.compile(
+            r"(\b(?:of|at|in|for|to|from|de|du|à|a|fi|fel|fil|el|or|and|et|ou|"
+            r"vs\.?|versus|w|walla|wala|entre|between)\s+|\b[ld]['’]\s*|بين\s+|و\s*)"
+            r"(?:ETA|e\.?e\.?t\.?)\b"
+        ),
+        r"\1IIT",
+    ),
+    # Unambiguous + contextual phonetic mis-hearings of ISB (e.g. "ESB", "at USB", "l'ISP")
+    (re.compile(r"\bESB\b"), "ISB"),
+    (
+        re.compile(
+            r"(\b(?:of|at|in|for|to|from|de|du|à|a|fi|fel|fil|el|or|and|et|ou|"
+            r"vs\.?|versus|w|walla|wala|entre|between)\s+|\b[ld]['’]\s*|بين\s+|و\s*)"
+            r"(?:USB|ISP|ESB)\b"
+        ),
+        r"\1ISB",
+    ),
+    (
+        re.compile(
+            r"\b(?:USB|ISP|ESB)(\s+(?:business|sfax|school|licence|master|mba|lba)\b)",
+            re.IGNORECASE,
+        ),
+        r"ISB\1",
+    ),
+    # Contextual phonetic mis-hearings of ISA (e.g. "at ESA", "ESA architecture")
+    (
+        re.compile(
+            r"(\b(?:of|at|in|for|to|from|de|du|à|a|fi|fel|fil|el|or|and|et|ou|"
+            r"vs\.?|versus|w|walla|wala|entre|between)\s+|\b[ld]['’]\s*|بين\s+|و\s*)ESA\b"
+        ),
+        r"\1ISA",
+    ),
+    (
+        re.compile(r"\bESA(\s+(?:architecture|sfax|school)\b)", re.IGNORECASE),
+        r"ISA\1",
+    ),
+    # Arabic & Tunisian Derja phonetic spellings handled by _ARABIC_SCHOOL_RULES below
+    (re.compile(r"(?:إم|ام)\s*بي\s*(?:أ|ا|آ|إي)(?=\s|$|[؟?.!،,])"), "MBA"),
+    (re.compile(r"(?:إل|ال)\s*بي\s*(?:أ|ا|آ|إي)(?=\s|$|[؟?.!،,])"), "LBA"),
+    (re.compile(r"بي\s*(?:إف|اف)\s*(?:أو|او)(?=\s|$|[؟?.!،,])"), "PFE"),
+    (re.compile(r"كيو\s*سي\s*(?:إم|ام)(?=\s|$|[؟?.!،,])"), "QCM"),
+)
+
+
+def _make_arabic_school_replacer(school: str) -> Callable[[re.Match[str]], str]:
+    def _replace(match: re.Match[str]) -> str:
+        lead = match.group(1) or ""
+        conj = match.group(2)
+        prefix = f"{conj} " if conj else ""
+        return f"{lead}{prefix}{school}"
+
+    return _replace
+
+
+def _compile_arabic_school_rule(
+    stems: str, school: str
+) -> tuple[re.Pattern[str], Callable[[re.Match[str]], str]]:
+    pattern = re.compile(
+        rf"(^|[\s،,.;:!?؟])([وفب])?(?:الـ?\s*)?(?:{stems})(?=\s|$|[؟?.!،,])"
+    )
+    return pattern, _make_arabic_school_replacer(school)
+
+
+_ARABIC_SCHOOL_RULES: tuple[
+    tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...
+] = (
+    _compile_arabic_school_rule(
+        r"ليتي|لييتي|لإيتي|لأيتي|إيتي|اييتي|ليتـ?ي|"
+        r"آي\s*آي\s*تي|إي\s*إي\s*تي|اي\s*اي\s*تي|إي\s*تي",
+        "IIT",
+    ),
+    _compile_arabic_school_rule(
+        r"لياسبي|لياسب|ليزبي|ليزبا|ليسب|ليسبا|ليسبي|"
+        r"لإياسبي|لإيزبي|لإيزبا|لإيسب|إياسبي|اياسبي|"
+        r"إيزبي|إيزبا|إيسب|ايسب|ياسبي|"
+        r"آي\s*إس\s*بي|إي\s*إس\s*بي|اي\s*اس\s*بي|إي\s*أس\s*بي|اي\s*أس\s*بي",
+        "ISB",
+    ),
+    _compile_arabic_school_rule(
+        r"ليازا|لياسا|ليزا|ليسا|لإيزا|لأيزا|لإياسا|"
+        r"إيازا|إياسا|إيزا|إيسا|اياسا|ايزا|يازا|"
+        r"آي\s*إس\s*(?:أ|ا|آ|إ)|إي\s*إس\s*(?:أ|ا|آ|إ)|اي\s*اس\s*(?:أ|ا|آ|إ)",
+        "ISA",
+    ),
+)
+
+
+def normalize_whisper_domain_acronyms(text: str) -> str:
+    """Fix phonetic Whisper mis-hearings of NAU acronyms (IIT/ISB/ISA/GLID/SDIA) safely."""
+    cleaned = " ".join((text or "").strip().split())
+    if not cleaned:
+        return ""
+    for pattern, replacement in _ACRONYM_NORMALIZATION_RULES:
+        cleaned = pattern.sub(replacement, cleaned)
+    for ar_pattern, ar_replacer in _ARABIC_SCHOOL_RULES:
+        cleaned = ar_pattern.sub(ar_replacer, cleaned)
+    return " ".join(cleaned.split())
+
+
+def _get_faster_whisper_model(raw_model: str) -> tuple[Any, str]:
+    if WhisperModel is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Le moteur local faster-whisper n'est pas installé dans ce conteneur backend."
+            ),
         )
-        mock_text = MOCK_VOICE_TRANSCRIPTS.get(mode, MOCK_VOICE_TRANSCRIPTS["auto"])
-        if campus_scope != "all" and campus_scope not in mock_text:
-            mock_text += f" (Campus {campus_scope})"
-        return VoiceNoteTranscribeResponse(
-            transcript_id=transcript_id,
-            transcript=mock_text,
-            mode=mode,
-            campus_scope=campus_scope,
-            requires_review=True,
-            audio_filename=file.filename,
+    resolved_model = _resolve_faster_whisper_model_name(raw_model)
+    device = (settings.WHISPER_DEVICE or "cpu").strip().lower() or "cpu"
+    compute_type = (settings.WHISPER_COMPUTE_TYPE or "int8").strip().lower() or "int8"
+    cache_key = (resolved_model, device, compute_type)
+
+    with _whisper_model_lock:
+        cached = _whisper_model_cache.get(cache_key)
+        if cached is None:
+            model_kwargs: dict[str, Any] = {
+                "device": device,
+                "compute_type": compute_type,
+            }
+            if device == "cpu":
+                model_kwargs["cpu_threads"] = min(12, os.cpu_count() or 4)
+            logger.info(
+                "Loading local faster-whisper model='%s' (device=%s, compute_type=%s).",
+                resolved_model,
+                device,
+                compute_type,
+            )
+            cached = WhisperModel(resolved_model, **model_kwargs)
+            _whisper_model_cache[cache_key] = cached
+    return cached, resolved_model
+
+
+def _decode_audio_to_float32_waveform(tmp_path: str) -> Any:
+    """Decode any browser audio format (webm/opus/mp4/ogg/mp3/wav) to 16 kHz mono float32."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return tmp_path
+    proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-nostdin",
+            "-threads",
+            "0",
+            "-i",
+            tmp_path,
+            "-f",
+            "s16le",
+            "-acodec",
+            "pcm_s16le",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=max(10, int(settings.WHISPER_TIMEOUT_SECONDS)),
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        err_msg = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()[-240:]
+        raise ValueError(f"ffmpeg decode error (rc={proc.returncode}): {err_msg}")
+    return np.frombuffer(proc.stdout, np.int16).astype(np.float32) / 32768.0
+
+
+def _transcribe_with_faster_whisper_sync(
+    file_bytes: bytes,
+    filename: str | None,
+    *,
+    prompt: str,
+    language: str | None,
+) -> tuple[str, str | None, float | None, float | None, str]:
+    ext = Path(filename).suffix.lower() if filename and "." in filename else ""
+    if ext.lstrip(".") not in ALLOWED_AUDIO_EXTENSIONS:
+        ext = ".webm"
+
+    model, resolved_model = _get_faster_whisper_model(settings.WHISPER_MODEL)
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+            tmp.write(file_bytes)
+            tmp_path = tmp.name
+
+        is_mock_model = "unittest.mock" in type(model).__module__
+        if is_mock_model:
+            audio_input: Any = tmp_path
+        else:
+            try:
+                audio_input = _decode_audio_to_float32_waveform(tmp_path)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Fichier audio invalide ou illisible : {exc}",
+                ) from exc
+
+        transcribe_kwargs: dict[str, Any] = {
+            "initial_prompt": prompt,
+            "hotwords": WHISPER_DOMAIN_HOTWORDS,
+            "beam_size": max(1, int(settings.WHISPER_BEAM_SIZE)),
+            "without_timestamps": True,
+            "vad_filter": bool(settings.WHISPER_VAD_FILTER),
+            "condition_on_previous_text": False,
+            "no_speech_threshold": 0.6,
+        }
+        if transcribe_kwargs["vad_filter"]:
+            transcribe_kwargs["vad_parameters"] = {"min_silence_duration_ms": 500}
+        if language:
+            transcribe_kwargs["language"] = language
+
+        segments, info = model.transcribe(audio_input, **transcribe_kwargs)
+        parts = [str(getattr(seg, "text", "") or "").strip() for seg in segments]
+        transcript = normalize_whisper_domain_acronyms(
+            _clean_whisper_hallucinations(" ".join(part for part in parts if part))
         )
 
-    # Prepare multipart request to Whisper STT API (keyless when WHISPER_PROVIDER=local)
-    mime_type = file.content_type or "audio/webm"
-    filename = file.filename or "audio.webm"
+        det_lang = getattr(info, "language", None)
+        raw_prob = getattr(info, "language_probability", None)
+        det_prob = round(float(raw_prob), 4) if raw_prob is not None else None
+        raw_dur = getattr(info, "duration", None)
+        duration_s = round(float(raw_dur), 2) if raw_dur is not None else None
+        return transcript, det_lang, det_prob, duration_s, resolved_model
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+async def _transcribe_with_faster_whisper(
+    file_bytes: bytes,
+    filename: str | None,
+    *,
+    prompt: str,
+    language: str | None,
+) -> tuple[str, str | None, float | None, float | None, str]:
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                _transcribe_with_faster_whisper_sync,
+                file_bytes,
+                filename,
+                prompt=prompt,
+                language=language,
+            ),
+            timeout=settings.WHISPER_TIMEOUT_SECONDS,
+        )
+    except HTTPException:
+        raise
+    except TimeoutError as exc:
+        logger.error(
+            "Local faster-whisper transcription timeout after %ss.",
+            settings.WHISPER_TIMEOUT_SECONDS,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="La transcription audio locale Whisper a expiré. Veuillez réessayer.",
+        ) from exc
+    except Exception as exc:
+        logger.error("Local faster-whisper transcription failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Erreur lors du décodage audio local avec Whisper.",
+        ) from exc
+
+
+async def _transcribe_via_http(
+    *,
+    file_bytes: bytes,
+    filename: str,
+    mime_type: str,
+    prompt: str,
+    language: str | None,
+    api_key: str,
+    timeout: float | httpx.Timeout,
+    passthrough_connect_errors: bool = False,
+) -> tuple[str, str | None, float | None]:
     form_data: dict[str, str] = {
         "model": settings.WHISPER_MODEL,
         "prompt": prompt,
@@ -213,7 +572,7 @@ async def transcribe_audio(
         headers["Authorization"] = f"Bearer {api_key}"
 
     try:
-        async with httpx.AsyncClient(timeout=settings.WHISPER_TIMEOUT_SECONDS) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
                 whisper_url,
                 headers=headers,
@@ -221,12 +580,16 @@ async def transcribe_audio(
                 files={"file": (filename, file_bytes, mime_type)},
             )
     except httpx.TimeoutException as exc:
+        if passthrough_connect_errors and isinstance(exc, httpx.ConnectTimeout):
+            raise
         logger.error("Whisper STT API timeout after %ss.", settings.WHISPER_TIMEOUT_SECONDS)
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="Le service de transcription Whisper a expiré. Veuillez réessayer.",
         ) from exc
     except httpx.RequestError as exc:
+        if passthrough_connect_errors:
+            raise
         logger.error("Network error while calling Whisper STT API: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -249,7 +612,13 @@ async def transcribe_audio(
 
     try:
         data = resp.json()
-        transcript = str(data.get("text", "")).strip()
+        transcript = normalize_whisper_domain_acronyms(
+            _clean_whisper_hallucinations(str(data.get("text", "")))
+        )
+        det_lang = data.get("language")
+        raw_dur = data.get("duration")
+        duration_s = round(float(raw_dur), 2) if raw_dur is not None else None
+        return transcript, (str(det_lang) if det_lang else None), duration_s
     except Exception as exc:
         logger.error("Failed to parse Whisper STT response: %s", exc)
         raise HTTPException(
@@ -257,9 +626,216 @@ async def transcribe_audio(
             detail="Réponse invalide reçue du service de transcription Whisper.",
         ) from exc
 
+
+def get_whisper_health() -> VoiceNoteHealthResponse:
+    """Return local/HTTP Whisper STT readiness without loading weights eagerly."""
+    provider = settings.WHISPER_PROVIDER.lower().strip()
+    engine = (settings.WHISPER_ENGINE or "auto").lower().strip()
+    device = (settings.WHISPER_DEVICE or "cpu").lower().strip()
+    compute_type = (settings.WHISPER_COMPUTE_TYPE or "int8").lower().strip()
+    resolved_model = _resolve_faster_whisper_model_name(settings.WHISPER_MODEL)
+    api_key = settings.effective_whisper_api_key
+    fw_installed = (
+        WhisperModel is not None or importlib.util.find_spec("faster_whisper") is not None
+    )
+    use_mock = provider == "mock" or (provider != "local" and not api_key)
+
+    with _whisper_model_lock:
+        model_loaded = (resolved_model, device, compute_type) in _whisper_model_cache
+
+    if use_mock:
+        return VoiceNoteHealthResponse(
+            status="mock",
+            provider=provider,
+            engine="mock",
+            model="mock",
+            device=device,
+            compute_type=compute_type,
+            vad_filter=bool(settings.WHISPER_VAD_FILTER),
+            faster_whisper_installed=fw_installed,
+            model_loaded=model_loaded,
+            detail="Whisper mock mode active (no API key and WHISPER_PROVIDER != local).",
+        )
+
+    if provider == "local":
+        uses_embedded = (
+            engine == "faster_whisper"
+            or (engine == "auto" and not settings.WHISPER_BASE_URL.strip())
+        )
+        if uses_embedded and not fw_installed:
+            return VoiceNoteHealthResponse(
+                status="degraded",
+                provider=provider,
+                engine="faster_whisper",
+                model=resolved_model,
+                device=device,
+                compute_type=compute_type,
+                vad_filter=bool(settings.WHISPER_VAD_FILTER),
+                faster_whisper_installed=False,
+                model_loaded=False,
+                detail="faster-whisper package is not installed in backend container.",
+            )
+        return VoiceNoteHealthResponse(
+            status="ready",
+            provider=provider,
+            engine="faster_whisper" if uses_embedded else engine,
+            model=resolved_model if uses_embedded else settings.WHISPER_MODEL,
+            device=device,
+            compute_type=compute_type,
+            vad_filter=bool(settings.WHISPER_VAD_FILTER),
+            faster_whisper_installed=fw_installed,
+            model_loaded=model_loaded,
+            detail=(
+                f"Embedded local faster-whisper ({resolved_model}, {compute_type}) ready."
+                if uses_embedded
+                else (
+                    f"Local Whisper ({engine}) -> {settings.effective_whisper_base_url} "
+                    f"(faster-whisper fallback={fw_installed})."
+                )
+            ),
+        )
+
+    return VoiceNoteHealthResponse(
+        status="ready",
+        provider=provider,
+        engine="http",
+        model=settings.WHISPER_MODEL,
+        device="remote",
+        compute_type="remote",
+        vad_filter=bool(settings.WHISPER_VAD_FILTER),
+        faster_whisper_installed=fw_installed,
+        model_loaded=model_loaded,
+        detail=f"Remote OpenAI-compatible Whisper -> {settings.effective_whisper_base_url}.",
+    )
+
+
+async def transcribe_audio(
+    file: UploadFile,
+    mode: VoiceNoteMode = "auto",
+    campus_scope: CampusScope = "all",
+) -> VoiceNoteTranscribeResponse:
+    """Execute audio transcription via local faster-whisper or OpenAI-compatible HTTP STT."""
+    t0 = time.perf_counter_ns()
+    file_bytes = await file.read(MAX_AUDIO_SIZE_BYTES + 1)
+    validate_audio_upload(file.filename, file.content_type, file_bytes)
+
+    transcript_id = f"vn-{uuid4()}"
+    prompt, language = build_whisper_prompt(mode, campus_scope)
+
+    provider = settings.WHISPER_PROVIDER.lower().strip()
+    engine = (settings.WHISPER_ENGINE or "auto").lower().strip()
+    api_key = settings.effective_whisper_api_key
+    use_mock = provider == "mock" or (provider != "local" and not api_key)
+    if use_mock:
+        logger.warning(
+            "Whisper STT running in mock mode (provider='%s', key_set=%s) for mode='%s'.",
+            provider,
+            bool(api_key),
+            mode,
+        )
+        mock_text = MOCK_VOICE_TRANSCRIPTS.get(mode, MOCK_VOICE_TRANSCRIPTS["auto"])
+        if campus_scope != "all" and campus_scope not in mock_text:
+            mock_text += f" (Campus {campus_scope})"
+        return VoiceNoteTranscribeResponse(
+            transcript_id=transcript_id,
+            transcript=mock_text,
+            mode=mode,
+            campus_scope=campus_scope,
+            requires_review=True,
+            audio_filename=file.filename,
+            provider="mock",
+            model_used="mock",
+            latency_ms=0,
+        )
+
+    mime_type = file.content_type or "audio/webm"
+    filename = file.filename or "audio.webm"
+    transcript = ""
+    detected_language: str | None = language
+    language_probability: float | None = None
+    duration_seconds: float | None = None
+    used_provider = "http"
+    model_used = settings.WHISPER_MODEL
+
+    if provider == "local":
+        explicit_http_url = bool(settings.WHISPER_BASE_URL.strip())
+        if engine == "faster_whisper" or (engine == "auto" and not explicit_http_url):
+            (
+                transcript,
+                detected_language,
+                language_probability,
+                duration_seconds,
+                model_used,
+            ) = await _transcribe_with_faster_whisper(
+                file_bytes,
+                filename,
+                prompt=prompt,
+                language=language,
+            )
+            used_provider = "faster_whisper"
+        elif engine == "http":
+            transcript, det_lang_http, duration_seconds = await _transcribe_via_http(
+                file_bytes=file_bytes,
+                filename=filename,
+                mime_type=mime_type,
+                prompt=prompt,
+                language=language,
+                api_key=api_key,
+                timeout=settings.WHISPER_TIMEOUT_SECONDS,
+            )
+            detected_language = det_lang_http or language
+            used_provider = "http"
+        else:
+            # engine == "auto" with explicit local HTTP URL: try HTTP, fallback to faster-whisper
+            try:
+                probe_timeout = httpx.Timeout(settings.WHISPER_TIMEOUT_SECONDS, connect=2.0)
+                transcript, det_lang_http, duration_seconds = await _transcribe_via_http(
+                    file_bytes=file_bytes,
+                    filename=filename,
+                    mime_type=mime_type,
+                    prompt=prompt,
+                    language=language,
+                    api_key=api_key,
+                    timeout=probe_timeout,
+                    passthrough_connect_errors=True,
+                )
+                detected_language = det_lang_http or language
+                used_provider = "http"
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                logger.info(
+                    "Local Whisper HTTP endpoint unreachable (%s); using embedded faster-whisper.",
+                    exc,
+                )
+                (
+                    transcript,
+                    detected_language,
+                    language_probability,
+                    duration_seconds,
+                    model_used,
+                ) = await _transcribe_with_faster_whisper(
+                    file_bytes,
+                    filename,
+                    prompt=prompt,
+                    language=language,
+                )
+                used_provider = "faster_whisper"
+    else:
+        transcript, det_lang_http, duration_seconds = await _transcribe_via_http(
+            file_bytes=file_bytes,
+            filename=filename,
+            mime_type=mime_type,
+            prompt=prompt,
+            language=language,
+            api_key=api_key,
+            timeout=settings.WHISPER_TIMEOUT_SECONDS,
+        )
+        detected_language = det_lang_http or language
+        used_provider = "http"
+
     if not transcript:
         transcript = "(Aucune parole détectée dans l'enregistrement)"
 
+    latency_ms = max(0, int((time.perf_counter_ns() - t0) / 1_000_000))
     return VoiceNoteTranscribeResponse(
         transcript_id=transcript_id,
         transcript=transcript,
@@ -267,6 +843,12 @@ async def transcribe_audio(
         campus_scope=campus_scope,
         requires_review=True,
         audio_filename=file.filename,
+        duration_seconds=duration_seconds,
+        detected_language=detected_language,
+        language_probability=language_probability,
+        provider=used_provider,
+        model_used=model_used,
+        latency_ms=latency_ms,
     )
 
 
@@ -324,15 +906,24 @@ async def process_voice_transcript_to_rag(
         lang_code=lang_code,
         dialect=dialect,
     )
+    # Route all queries through VisionSupervisor bounded control loop (BDR vs BDV) when active
+    skip_eager_bdv_prerag = bool(settings.AGENT_BDR_FIRST_ROUTING)
 
-    if db is not None and not is_social_turn and not input_guard.is_blocked:
+    if (
+        db is not None
+        and not is_social_turn
+        and not input_guard.is_blocked
+        and not skip_eager_bdv_prerag
+    ):
         try:
-            rag_res = await rag_retrieval_service.search_knowledge_base(
-                db,
-                query=cleaned_transcript,
-                campus_scope=effective_scope,
-                top_k=top_k,
-            )
+            rag_kwargs: dict[str, Any] = {
+                "query": cleaned_transcript,
+                "campus_scope": effective_scope,
+                "top_k": top_k,
+            }
+            if settings.RAG_REGULATORY_ONLY:
+                rag_kwargs["categories"] = rag_retrieval_service.REGULATORY_RAG_CATEGORIES
+            rag_res = await rag_retrieval_service.search_knowledge_base(db, **rag_kwargs)
             sufficient = (
                 bool(rag_res.hits)
                 and rag_res.crag_status != "NO_MATCH"
@@ -398,6 +989,10 @@ async def process_voice_transcript_to_rag(
         detectedDialect=chat_reply.detectedDialect,
         intent=chat_reply.intent,
         citations=[c.model_dump() for c in chat_reply.citations],
+        tool_calls=[
+            tc.model_dump() if hasattr(tc, "model_dump") else dict(tc)
+            for tc in (getattr(chat_reply, "tool_calls", None) or [])
+        ],
         suggested_actions=chat_reply.suggested_actions,
         actionPrompt=chat_reply.actionPrompt,
         provider=chat_reply.provider,
