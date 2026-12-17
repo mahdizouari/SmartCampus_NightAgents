@@ -26,7 +26,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
 
@@ -255,6 +255,19 @@ _SUBMIT_CUES_RE = re.compile(
     r"envoyer\s+(?:mon\s+)?dossier)\b|تأكيد\s+التسجيل|إرسال\s+الملف",
     re.IGNORECASE,
 )
+_REGULATORY_POLICY_CUES_RE = re.compile(
+    r"\b(?:r[èe]glement|discipline|absence\w*|sanction\w*|[ée]quivalence\w*|bourse\w*|"
+    r"r[èe]gle\w*\s+d['’](?:admission|examen|passage|validation)|proc[ée]dure\w*|"
+    r"inpdp|loi\s+2004|vie\s+[ée]tudiante|club\w*|stage\w*|accr[ée]ditation|habilit\w*|"
+    r"qanoun|9anoun|reglement|min7a|bourses?)\b|"
+    r"نظام\s+داخلي|قانون|معادلة|منحة|منح|غيابات|تأديب|حياة\s+طلابية|شروط\s+عامة",
+    re.IGNORECASE,
+)
+
+
+def is_regulatory_policy_query(message: str) -> bool:
+    """Return True when the query concerns institutional rules, policy, equivalence, or FAQ."""
+    return bool(_REGULATORY_POLICY_CUES_RE.search(message or ""))
 
 # Interest domain keywords for pure-code academic compatibility scoring (no demographic features)
 _INTEREST_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -879,6 +892,8 @@ class RagHybridSearchInput(_StrictToolBase):
     query: str = Field(..., min_length=1, max_length=2000)
     campus_scope: CampusScope = "all"
     category: str | None = Field(default=None, max_length=64)
+    categories: list[str] | None = Field(default=None)
+    regulatory_only: bool = Field(default=False)
     top_k: int = Field(default=5, ge=1, le=20)
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
     include_nau_common: bool = True
@@ -1442,15 +1457,26 @@ async def _handle_rag_hybrid_search(
             source_attribution="knowledge.chunks (PostgreSQL pgvector + FTS)",
         )
 
-    res = await rag_retrieval_service.search_knowledge_base(
-        context.db,
-        query=params.query,
-        campus_scope=params.campus_scope,
-        category=params.category,
-        top_k=params.top_k,
-        min_score=params.min_score,
-        include_nau_common=params.include_nau_common,
-    )
+    effective_categories: tuple[str, ...] | list[str] | None = params.categories
+    if (
+        effective_categories is None
+        and params.category is None
+        and (params.regulatory_only or settings.RAG_REGULATORY_ONLY)
+    ):
+        effective_categories = rag_retrieval_service.REGULATORY_RAG_CATEGORIES
+
+    rag_kwargs: dict[str, Any] = {
+        "query": params.query,
+        "campus_scope": params.campus_scope,
+        "category": params.category,
+        "top_k": params.top_k,
+        "min_score": params.min_score,
+        "include_nau_common": params.include_nau_common,
+    }
+    if effective_categories:
+        rag_kwargs["categories"] = effective_categories
+
+    res = await rag_retrieval_service.search_knowledge_base(context.db, **rag_kwargs)
     from app.services import rag_qa_service
 
     insufficient_grounding = (
@@ -2568,6 +2594,18 @@ async def _handle_list_available_slots(
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class AgentControlLoopResult:
+    """Structured trace of a bounded LLM + Control Loop + Tools cycle (BDR SQL vs BDV RAG)."""
+
+    iterations_executed: int
+    data_sources_used: tuple[str, ...] = ()
+    records: list[ToolCallRecord] = field(default_factory=list)
+    results: list[ToolExecutionResult] = field(default_factory=list)
+    citations: list[ChatCitation] = field(default_factory=list)
+    crag_status: CragStatus | None = None
+
+
 class AgentToolDispatcher:
     """Typed tool registry, validator, selector, and executor for VISION sub-agents (SA-70)."""
 
@@ -2942,17 +2980,28 @@ class AgentToolDispatcher:
                 )
 
             if has_any_db and "rag_hybrid_search_tool" in allowed_set:
-                selected.append(
-                    SelectedToolCall(
-                        tool_name="rag_hybrid_search_tool",
-                        arguments={
-                            "query": message,
-                            "campus_scope": campus_scope,
-                            "top_k": 5,
-                        },
-                        selection_source="deterministic_router",
-                    )
+                bdr_first_enabled = bool(getattr(settings, "AGENT_BDR_FIRST_ROUTING", False))
+                reg_only_enabled = bool(getattr(settings, "RAG_REGULATORY_ONLY", False))
+                should_append_rag = (
+                    not bdr_first_enabled
+                    or not selected
+                    or is_regulatory_policy_query(message)
                 )
+                if should_append_rag:
+                    rag_args: dict[str, Any] = {
+                        "query": message,
+                        "campus_scope": campus_scope,
+                        "top_k": 5,
+                    }
+                    if reg_only_enabled:
+                        rag_args["regulatory_only"] = True
+                    selected.append(
+                        SelectedToolCall(
+                            tool_name="rag_hybrid_search_tool",
+                            arguments=rag_args,
+                            selection_source="deterministic_router",
+                        )
+                    )
 
         elif sub_agent == "1.3_Gatekeeper":
             if has_live_db and "evaluate_eligibility_tool" in allowed_set:
@@ -3168,6 +3217,9 @@ class AgentToolDispatcher:
                     "content": (
                         f"You are the SmartCampus AI VISION tool selector for {sub_agent}. "
                         "Select only the necessary registered tools with valid JSON arguments. "
+                        "Use PostgreSQL SQL (BDR) tools for structured programs, fees, "
+                        "prerequisites, eligibility, and slots; use rag_hybrid_search_tool (BDV) "
+                        "for regulatory, policy, equivalence, and unstructured knowledge queries. "
                         f"Current campus_scope={campus_scope}, intent={intent}. "
                         "Never invent admission decisions."
                     ),
@@ -3226,6 +3278,131 @@ class AgentToolDispatcher:
             declared_facts=declared_facts,
             context=context,
             allowed_tools=allowed_tools,
+        )
+
+    async def run_bounded_control_loop(
+        self,
+        *,
+        sub_agent: VisionSubAgent,
+        message: str,
+        intent: str,
+        campus_scope: CampusScope = "all",
+        context: ToolExecutionContext,
+        declared_facts: dict[str, Any] | None = None,
+        allowed_tools: tuple[str, ...] | None = None,
+        action_guard: ActionGuardProtocol | None = None,
+        max_iterations: int | None = None,
+        regulatory_only: bool | None = None,
+    ) -> AgentControlLoopResult:
+        """Execute a bounded LLM + Control Loop + Tools cycle separating BDR SQL from BDV RAG."""
+        resolved_max = max(
+            1,
+            int(
+                max_iterations
+                if max_iterations is not None
+                else getattr(settings, "AGENT_CONTROL_LOOP_MAX_ITERATIONS", 2)
+            ),
+        )
+        reg_only_flag = (
+            bool(regulatory_only)
+            if regulatory_only is not None
+            else bool(getattr(settings, "RAG_REGULATORY_ONLY", False))
+        )
+
+        # Iteration 1: Select primary tools (BDR SQL first for structured queries, BDV for rules)
+        initial_calls = await self.select_tools_with_llm(
+            sub_agent=sub_agent,
+            message=message,
+            intent=intent,
+            campus_scope=campus_scope,
+            declared_facts=declared_facts,
+            context=context,
+            allowed_tools=allowed_tools,
+        )
+
+        # Enforce BDR-first separation on iteration 1 if a structured SQL tool is already planned
+        has_bdr_call = any(c.tool_name != "rag_hybrid_search_tool" for c in initial_calls)
+        if has_bdr_call and not is_regulatory_policy_query(message):
+            iter1_calls = [c for c in initial_calls if c.tool_name != "rag_hybrid_search_tool"]
+        else:
+            iter1_calls = list(initial_calls)
+
+        records: list[ToolCallRecord] = []
+        results: list[ToolExecutionResult] = []
+        citations: list[ChatCitation] = []
+        sources_used: list[str] = []
+        crag_status: CragStatus | None = None
+        rag_executed = False
+        bdr_grounded = False
+
+        async def _run_batch(calls: list[SelectedToolCall]) -> None:
+            nonlocal rag_executed, bdr_grounded, crag_status
+            for call in calls:
+                args = dict(call.arguments or {})
+                if call.tool_name == "rag_hybrid_search_tool":
+                    rag_executed = True
+                    if reg_only_flag and "regulatory_only" not in args and "category" not in args:
+                        args["regulatory_only"] = True
+                res, rec = await self.execute_secured(
+                    sub_agent,
+                    call.tool_name,
+                    args,
+                    context,
+                    action_guard=action_guard,
+                )
+                results.append(res)
+                records.append(rec)
+                citations.extend(res.citations)
+                if res.ok and res.data is not None:
+                    if call.tool_name == "rag_hybrid_search_tool":
+                        raw_crag = res.data.get("crag_status")
+                        if raw_crag in {"GROUNDED", "LOW_CONFIDENCE", "NO_MATCH"}:
+                            crag_status = raw_crag
+                        if "BDV_RAG" not in sources_used and res.data.get("has_grounding"):
+                            sources_used.append("BDV_RAG")
+                    elif not is_empty_tool_result_data(res.data):
+                        bdr_grounded = True
+                        if "BDR_SQL" not in sources_used:
+                            sources_used.append("BDR_SQL")
+
+        await _run_batch(iter1_calls)
+        iterations_executed = 1
+
+        # Control check: stop after 1 iteration if BDR already answered a non-regulatory query,
+        # or if max_iterations == 1. Otherwise fall back to regulatory BDV RAG on iteration 2.
+        rag_tool_entry = self.get_tool("rag_hybrid_search_tool")
+        rag_allowed = (
+            rag_tool_entry is not None
+            and (allowed_tools is None or "rag_hybrid_search_tool" in allowed_tools)
+            and sub_agent in rag_tool_entry.spec.allowed_sub_agents
+        )
+        needs_bdv_fallback = (
+            iterations_executed < resolved_max
+            and not rag_executed
+            and rag_allowed
+            and (not bdr_grounded or is_regulatory_policy_query(message))
+        )
+        if needs_bdv_fallback:
+            rag_fallback_call = SelectedToolCall(
+                tool_name="rag_hybrid_search_tool",
+                arguments={
+                    "query": message,
+                    "campus_scope": campus_scope,
+                    "top_k": 5,
+                    **({"regulatory_only": True} if reg_only_flag else {}),
+                },
+                selection_source="deterministic_router",
+            )
+            await _run_batch([rag_fallback_call])
+            iterations_executed += 1
+
+        return AgentControlLoopResult(
+            iterations_executed=iterations_executed,
+            data_sources_used=tuple(sources_used),
+            records=records,
+            results=results,
+            citations=citations,
+            crag_status=crag_status,
         )
 
     # ── Default 12-Tool Registration ─────────────────────────────────────────

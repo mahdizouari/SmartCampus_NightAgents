@@ -52,6 +52,15 @@ RerankCallable = Callable[
     Sequence[float] | Awaitable[Sequence[float]],
 ]
 
+# Official regulatory/policy corpus categories scoped to vector RAG (BDV) when BDR handles
+# structured catalog, pricing, prerequisite, and dossier lookups via SQL tools.
+REGULATORY_RAG_CATEGORIES: tuple[str, ...] = (
+    "reglement",
+    "admission_rules",
+    "equivalence_grid",
+    "faq",
+)
+
 # Official NAU / SmartCampus domain acronyms & institutional terms (Issue #65 / SA-61)
 NAU_OFFICIAL_TERMS: frozenset[str] = frozenset(
     {
@@ -765,6 +774,7 @@ async def search_chunks_lexical(
     prepared: PreparedRagQuery,
     school_scope: str | None = None,
     category: str | None = None,
+    categories: Sequence[str] | None = None,
     top_k: int = 20,
     include_nau_common: bool = True,
 ) -> list[LexicalSearchHit]:
@@ -819,7 +829,12 @@ async def search_chunks_lexical(
         )
         stmt = stmt.where(CorpusDocument.school.in_(allowed_schools))
 
-    if category:
+    normalized_categories = [
+        str(c).strip() for c in (categories or ()) if c is not None and str(c).strip()
+    ]
+    if normalized_categories:
+        stmt = stmt.where(CorpusDocument.category.in_(normalized_categories))
+    elif category:
         stmt = stmt.where(CorpusDocument.category == category.strip())
 
     stmt = stmt.order_by(combined_rank.desc()).limit(top_k)
@@ -1110,6 +1125,7 @@ async def search_knowledge_base(
     campus_scope: str | None = "all",
     *,
     category: str | None = None,
+    categories: Sequence[str] | None = None,
     top_k: int = 5,
     min_score: float | None = None,
     strong_score_threshold: float | None = None,
@@ -1188,6 +1204,7 @@ async def search_knowledge_base(
             query=prepared.dense_query,
             school_scope=normalized_school,
             category=category,
+            categories=categories,
             top_k=candidate_k,
             min_score=None,
             include_nau_common=include_nau_common,
@@ -1200,6 +1217,7 @@ async def search_knowledge_base(
             prepared=prepared,
             school_scope=normalized_school,
             category=category,
+            categories=categories,
             top_k=candidate_k,
             include_nau_common=include_nau_common,
         )
