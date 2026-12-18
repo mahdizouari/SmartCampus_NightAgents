@@ -78,6 +78,8 @@ services:
       - ./backend:/app
       # Prevent host .venv from overriding the container's installed packages
       - /app/.venv
+      # Persist local faster-whisper Hugging Face weights across container recreations
+      - whisper_cache:/root/.cache/huggingface
     depends_on:
       postgres:
         condition: service_healthy
@@ -114,6 +116,7 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  whisper_cache:
 
 # ── Internal network (services communicate by container name) ─────────────────
 networks:
