@@ -36,6 +36,32 @@ class VoiceNoteTranscribeResponse(BaseModel):
     )
     audio_filename: str | None = Field(default=None, description="Original uploaded filename")
     duration_seconds: float | None = Field(default=None, description="Audio duration if estimated")
+    detected_language: str | None = Field(
+        default=None, description="Language code detected by Whisper (e.g., fr, ar, en)"
+    )
+    language_probability: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="Whisper language detection probability"
+    )
+    provider: str | None = Field(
+        default=None, description="Active STT execution backend (faster_whisper, http, mock)"
+    )
+    model_used: str | None = Field(default=None, description="Actual Whisper model name used")
+    latency_ms: int | None = Field(default=None, ge=0, description="STT latency in milliseconds")
+
+
+class VoiceNoteHealthResponse(BaseModel):
+    """Health and readiness report for the Whisper speech-to-text subsystem."""
+
+    status: Literal["ready", "degraded", "mock"]
+    provider: str
+    engine: str
+    model: str
+    device: str
+    compute_type: str
+    vad_filter: bool
+    faster_whisper_installed: bool
+    model_loaded: bool
+    detail: str
 
 
 class VoiceNoteProcessRequest(BaseModel):
@@ -90,6 +116,7 @@ class VoiceNoteProcessResponse(BaseModel):
     detectedDialect: str
     intent: str
     citations: list[Any] = Field(default_factory=list)
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     suggested_actions: list[str] = Field(default_factory=list)
     actionPrompt: str | None = None
     provider: str

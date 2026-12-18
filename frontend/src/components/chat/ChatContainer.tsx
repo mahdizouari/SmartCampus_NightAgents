@@ -13,12 +13,10 @@ import {
   ClipboardCheck,
 } from 'lucide-react';
 import {
-  CampusScope,
   CandidateStatus,
   ChatMessage,
   TrackRecommendation,
   UserSession,
-  VoiceNoteMode,
 } from '@/types';
 import { chatService } from '@/services/chat-service';
 import { documentService } from '@/services/document-service';
@@ -40,8 +38,6 @@ interface ChatContainerProps {
 interface ReviewState {
   transcriptId: string;
   transcript: string;
-  mode: VoiceNoteMode;
-  campusScope: CampusScope;
   recordingSeconds: number;
 }
 
@@ -67,8 +63,8 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
   // Voice note state
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
-  const [voiceMode, setVoiceMode] = useState<VoiceNoteMode>('auto');
   const [recordedAudioBlob, setRecordedAudioBlob] = useState<Blob | null>(null);
+  const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
   const [showSpeakingBurst, setShowSpeakingBurst] = useState(false);
   const [journeyTab, setJourneyTab] = useState<StudentJourneyTab | null>(null);
@@ -76,7 +72,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
   // Voice note review state (Step 1 -> Step 2)
   const [reviewState, setReviewState] = useState<ReviewState | null>(null);
   const [isTranscribing, setIsTranscribing] = useState(false);
-  const [isProcessingVoice, setIsProcessingVoice] = useState(false);
 
   const endOfChatRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -84,6 +79,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const speakingTimerRef = useRef<NodeJS.Timeout | null>(null);
   const sendingRef = useRef<boolean>(false);
+  const recordedAudioUrlRef = useRef<string | null>(null);
   const recordingSecondsRef = useRef<number>(0);
   const recordingCancelledRef = useRef<boolean>(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -95,7 +91,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
 
   const mascotState: VisionMascotState = isRecording
     ? 'listening'
-    : sending || uploadingTranscript || isTranscribing || isProcessingVoice
+    : sending || uploadingTranscript || isTranscribing
     ? 'thinking'
     : lastMsg?.sender === 'vision' && (lastMsg.recommendations?.length ?? 0) > 0
     ? 'celebrating'
@@ -120,11 +116,29 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
       if (speakingTimerRef.current) clearTimeout(speakingTimerRef.current);
+      if (recordedAudioUrlRef.current) {
+        URL.revokeObjectURL(recordedAudioUrlRef.current);
+      }
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       }
     };
   }, []);
+
+  const replaceRecordedAudio = (blob: Blob | null) => {
+    if (recordedAudioUrlRef.current) {
+      URL.revokeObjectURL(recordedAudioUrlRef.current);
+      recordedAudioUrlRef.current = null;
+    }
+    setRecordedAudioBlob(blob);
+    if (blob) {
+      const nextUrl = URL.createObjectURL(blob);
+      recordedAudioUrlRef.current = nextUrl;
+      setRecordedAudioUrl(nextUrl);
+    } else {
+      setRecordedAudioUrl(null);
+    }
+  };
 
   const triggerSpeakingPulse = () => {
     setShowSpeakingBurst(true);
@@ -303,8 +317,13 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         const audioBlob = new Blob(audioChunksRef.current, {
           type: recorder.mimeType || 'audio/webm',
         });
-        setRecordedAudioBlob(audioBlob);
-        await executeTranscription(audioBlob, voiceMode, 'all', elapsedSeconds);
+        if (audioBlob.size < 256) {
+          replaceRecordedAudio(null);
+          setMicError(t.micTooShortError);
+          return;
+        }
+        replaceRecordedAudio(audioBlob);
+        await executeTranscription(audioBlob, elapsedSeconds);
       };
 
       recordingCancelledRef.current = false;
@@ -320,16 +339,14 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     } catch (err: unknown) {
       if (err instanceof Error) {
         if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-          setMicError(
-            'Accès au microphone refusé. Autorisez le microphone dans votre navigateur.',
-          );
+          setMicError(t.micPermissionDeniedError);
         } else if (err.name === 'NotFoundError') {
-          setMicError('Aucun microphone détecté sur cet appareil.');
+          setMicError(t.micNotFoundError);
         } else {
-          setMicError(`Erreur microphone : ${err.message}`);
+          setMicError(t.micGenericError(err.message));
         }
       } else {
-        setMicError('Impossible de démarrer l’enregistrement audio.');
+        setMicError(t.micStartError);
       }
     }
   };
@@ -362,21 +379,14 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     }
   };
 
-  const executeTranscription = async (
-    blob: Blob,
-    mode: VoiceNoteMode,
-    scope: CampusScope,
-    seconds: number,
-  ) => {
+  const executeTranscription = async (blob: Blob, seconds: number) => {
     setIsTranscribing(true);
     setMicError(null);
     try {
-      const res = await voiceNoteService.transcribe(blob, mode, scope);
+      const res = await voiceNoteService.transcribe(blob, 'auto', 'all');
       setReviewState({
         transcriptId: res.transcript_id,
         transcript: res.transcript,
-        mode: res.mode,
-        campusScope: res.campus_scope,
         recordingSeconds: seconds,
       });
     } catch (err: unknown) {
@@ -389,43 +399,22 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
 
   const handleRetranscribe = async () => {
     if (!recordedAudioBlob || !reviewState) return;
-    await executeTranscription(
-      recordedAudioBlob,
-      reviewState.mode,
-      reviewState.campusScope,
-      reviewState.recordingSeconds,
-    );
+    await executeTranscription(recordedAudioBlob, reviewState.recordingSeconds);
   };
 
   const handleConfirmAndProcess = async (finalTranscript: string) => {
-    if (!reviewState || !finalTranscript.trim()) return;
+    const cleaned = finalTranscript.trim();
+    if (!reviewState || !cleaned) return;
 
-    setIsProcessingVoice(true);
-    try {
-      const botMsg = await voiceNoteService.process({
-        transcript_id: reviewState.transcriptId,
-        final_transcript: finalTranscript,
-        campus_scope: reviewState.campusScope,
-        mode: reviewState.mode,
-      });
-      setMessages([...chatService.getLocalHistory()]);
-      triggerSpeakingPulse();
-      if (botMsg.candidateStatus) {
-        onStatusChange?.(botMsg.candidateStatus);
-      }
-      setReviewState(null);
-      setRecordedAudioBlob(null);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : t.voiceProcessError;
-      setMicError(msg);
-    } finally {
-      setIsProcessingVoice(false);
-    }
+    // Close review card immediately and stream VISION dynamically inside the chat thread
+    setReviewState(null);
+    replaceRecordedAudio(null);
+    await handleSend(cleaned, true);
   };
 
   const handleCancelReview = () => {
     setReviewState(null);
-    setRecordedAudioBlob(null);
+    replaceRecordedAudio(null);
   };
 
   const handleActionTrigger = (action: string) => {
@@ -595,25 +584,28 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         </div>
       )}
 
+      {/* Voice Note Transcribing Progress Indicator (before review card renders) */}
+      {isTranscribing && !reviewState && (
+        <div className="max-w-3xl w-full mx-auto px-4 pb-2 animate-msg-enter">
+          <div className="p-3 bg-blue-50/90 backdrop-blur-sm border border-blue-200 rounded-2xl flex items-center gap-2.5 text-xs font-semibold text-[#1D4ED8] shadow-xs">
+            <Sparkles className="w-4 h-4 animate-spin flex-shrink-0" />
+            <span>{t.voiceTranscribingBanner}</span>
+          </div>
+        </div>
+      )}
+
       {/* Voice Note Step-2 Review Card */}
       {reviewState && (
         <VoiceNoteReviewCard
           transcript={reviewState.transcript}
           transcriptId={reviewState.transcriptId}
-          mode={reviewState.mode}
-          campusScope={reviewState.campusScope}
           recordingSeconds={reviewState.recordingSeconds}
-          onModeChange={(newMode) =>
-            setReviewState((prev) => (prev ? { ...prev, mode: newMode } : null))
-          }
-          onCampusScopeChange={(newScope) =>
-            setReviewState((prev) => (prev ? { ...prev, campusScope: newScope } : null))
-          }
+          audioUrl={recordedAudioUrl}
           onConfirm={handleConfirmAndProcess}
           onRetranscribe={handleRetranscribe}
           onCancel={handleCancelReview}
           isTranscribing={isTranscribing}
-          isProcessing={isProcessingVoice}
+          isProcessing={sending}
         />
       )}
 
@@ -633,17 +625,6 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                <select
-                  aria-label="Voice language"
-                  value={voiceMode}
-                  onChange={(e) => setVoiceMode(e.target.value as VoiceNoteMode)}
-                  className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-slate-700 focus:outline-hidden"
-                >
-                  <option value="auto">Auto</option>
-                  <option value="derja">Derja</option>
-                  <option value="ar">العربية</option>
-                  <option value="fr">Français</option>
-                </select>
                 <button
                   type="button"
                   onClick={cancelVoiceRecording}
@@ -678,11 +659,11 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
               <button
                 type="button"
                 onClick={() => setJourneyTab('prefill')}
-                title="Relevé VLM, QCM & Rendez-vous"
+                title={t.journeyBtnTooltip}
                 className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 mb-1 text-[11px] font-semibold text-[#1B4D9B] bg-blue-50/80 hover:bg-blue-100 rounded-full transition-colors flex-shrink-0"
               >
                 <ClipboardCheck className="w-3.5 h-3.5" />
-                <span>Parcours</span>
+                <span>{t.journeyBtnLabel}</span>
               </button>
 
               {/* Multiline Auto-Growing Textarea (Enter sends once, Shift+Enter newline) */}
@@ -711,7 +692,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
               <button
                 type="button"
                 onClick={startVoiceRecording}
-                disabled={isTranscribing || isProcessingVoice || sending}
+                disabled={isTranscribing || sending}
                 title={t.voiceTooltip}
                 className="p-2.5 text-slate-500 hover:text-[#1B4D9B] hover:bg-blue-50/80 rounded-full transition-colors disabled:opacity-40 flex-shrink-0"
               >

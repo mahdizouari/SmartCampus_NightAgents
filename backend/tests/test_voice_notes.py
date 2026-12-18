@@ -505,3 +505,510 @@ def test_process_multipart_validation_and_authenticated_anti_idor(client, monkey
     assert auth_resp.json()["session_id"] == cand_id
 
 
+# =============================================================================
+# 6. Embedded Local faster-whisper, Hallucination Filter & BDR Alignment Tests
+# =============================================================================
+
+
+def test_voice_notes_health_endpoint(client, monkeypatch):
+    """GET /api/v1/voice-notes/health reports embedded faster-whisper readiness."""
+    monkeypatch.setattr(settings, "WHISPER_PROVIDER", "local")
+    monkeypatch.setattr(settings, "WHISPER_ENGINE", "faster_whisper")
+    monkeypatch.setattr(settings, "WHISPER_MODEL", "whisper-large-v3-turbo")
+
+    resp = client.get("/api/v1/voice-notes/health")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["provider"] == "local"
+    assert data["engine"] == "faster_whisper"
+    assert data["model"] == "large-v3-turbo"
+    assert data["vad_filter"] is True
+
+
+def test_transcribe_with_embedded_faster_whisper_and_hallucination_cleanup(client, monkeypatch):
+    """WHISPER_PROVIDER=local decodes audio via embedded faster-whisper + cleans hallucinations."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.services import whisper_service
+
+    whisper_service.reset_faster_whisper_cache()
+    monkeypatch.setattr(settings, "WHISPER_PROVIDER", "local")
+    monkeypatch.setattr(settings, "WHISPER_ENGINE", "faster_whisper")
+    monkeypatch.setattr(settings, "WHISPER_MODEL", "whisper-large-v3-turbo")
+    monkeypatch.setattr(settings, "WHISPER_BASE_URL", "")
+
+    fake_model = MagicMock()
+    fake_model.transcribe.return_value = (
+        [SimpleNamespace(text="  Bonjour, quel est le tarif GLID à l'IIT ?  ")],
+        SimpleNamespace(language="fr", language_probability=0.9821, duration=3.4),
+    )
+    fake_cls = MagicMock(return_value=fake_model)
+    monkeypatch.setattr(whisper_service, "WhisperModel", fake_cls)
+
+    resp = client.post(
+        "/api/v1/voice-notes/transcribe",
+        files={"audio": ("question.wav", io.BytesIO(b"RIFF data fake audio"), "audio/wav")},
+        data={"mode": "auto", "campus_scope": "IIT"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["transcript"] == "Bonjour, quel est le tarif GLID à l'IIT ?"
+    assert body["provider"] == "faster_whisper"
+    assert body["model_used"] == "large-v3-turbo"
+    assert body["detected_language"] == "fr"
+    assert body["duration_seconds"] == 3.4
+    fake_cls.assert_called_once()
+    assert fake_model.transcribe.call_args.kwargs["vad_filter"] is True
+
+    # Silence hallucination watermark gets scrubbed cleanly
+    fake_model.transcribe.return_value = (
+        [SimpleNamespace(text="Sous-titres réalisés par la communauté d'Amara.org")],
+        SimpleNamespace(language="fr", language_probability=0.51, duration=2.0),
+    )
+    silent_resp = client.post(
+        "/api/v1/voice-notes/transcribe",
+        files={"audio": ("silence.wav", io.BytesIO(b"RIFF silence data"), "audio/wav")},
+        data={"mode": "fr", "campus_scope": "all"},
+    )
+    assert silent_resp.status_code == 200
+    assert silent_resp.json()["transcript"] == "(Aucune parole détectée dans l'enregistrement)"
+    whisper_service.reset_faster_whisper_cache()
+
+
+def test_local_auto_engine_falls_back_from_unreachable_http_to_faster_whisper(
+    client, monkeypatch
+):
+    """When WHISPER_ENGINE=auto and local HTTP :8001 is down, fallback to faster-whisper."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    import httpx
+
+    from app.services import whisper_service
+
+    whisper_service.reset_faster_whisper_cache()
+    monkeypatch.setattr(settings, "WHISPER_PROVIDER", "local")
+    monkeypatch.setattr(settings, "WHISPER_ENGINE", "auto")
+    monkeypatch.setattr(settings, "WHISPER_BASE_URL", "http://host.docker.internal:8001/v1")
+    monkeypatch.setattr(settings, "WHISPER_MODEL", "whisper-large-v3-turbo")
+
+    fake_model = MagicMock()
+    fake_model.transcribe.return_value = (
+        [SimpleNamespace(text="3aslema, nheb na3ref les filières.")],
+        SimpleNamespace(language="ar", language_probability=0.89, duration=2.5),
+    )
+    monkeypatch.setattr(whisper_service, "WhisperModel", MagicMock(return_value=fake_model))
+
+    with patch(
+        "httpx.AsyncClient.post",
+        new=AsyncMock(side_effect=httpx.ConnectError("Connection refused")),
+    ):
+        resp = client.post(
+            "/api/v1/voice-notes/transcribe",
+            files={"audio": ("voice.webm", io.BytesIO(b"WEBM dummy bytes"), "audio/webm")},
+            data={"mode": "auto", "campus_scope": "IIT"},
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["provider"] == "faster_whisper"
+    assert body["transcript"] == "3aslema, nheb na3ref les filières."
+    whisper_service.reset_faster_whisper_cache()
+
+
+def test_voice_process_skips_eager_bdv_rag_on_bdr_fee_query_when_enabled(client, monkeypatch):
+    """When AGENT_BDR_FIRST_ROUTING=True, structured fee voice queries skip BDV pre-RAG."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(settings, "AGENT_BDR_FIRST_ROUTING", True)
+    monkeypatch.setattr(settings, "RAG_REGULATORY_ONLY", True)
+
+    with (
+        patch(
+            "app.services.rag_retrieval_service.search_knowledge_base",
+            new=AsyncMock(),
+        ) as rag_spy,
+        patch(
+            "app.services.llm_service.generate_chat_reply",
+            new=AsyncMock(
+                return_value=MagicMock(
+                    session_id="sess-bdr-voice",
+                    sessionId="sess-bdr-voice",
+                    reply_text="Frais GLID IIT : 778 TND (BDR).",
+                    sub_agent="1.2_Librarian",
+                    subAgent="1.2_Librarian",
+                    detected_language="fr",
+                    detectedDialect="French",
+                    intent="INQUIRE_PROGRAMS",
+                    citations=[],
+                    tool_calls=[{"tool_name": "get_program_prerequisites_and_fees_tool"}],
+                    suggested_actions=[],
+                    actionPrompt=None,
+                    provider="mock",
+                    model_used="mock",
+                    latency_ms=12,
+                    used_fallback=False,
+                    comprehension_confidence=0.95,
+                    needs_reformulation=False,
+                    reformulation_prompt=None,
+                    guardrail_triggered=False,
+                    guardrail_action=None,
+                    actor_stage="VISITOR",
+                    candidate_status="ANONYMOUS",
+                    crag_status=None,
+                    has_grounding=None,
+                    rolling_summary=None,
+                    history_turn_count=1,
+                )
+            ),
+        ),
+    ):
+        resp = client.post(
+            "/api/v1/voice-notes/process",
+            json={
+                "transcript_id": "vn-bdr-01",
+                "final_transcript": "Quel est le prix du cycle ingénieur GLID à l'IIT ?",
+                "campus_scope": "IIT",
+                "mode": "fr",
+            },
+        )
+
+    assert resp.status_code == 200
+    assert resp.json()["tool_calls"] == [{"tool_name": "get_program_prerequisites_and_fees_tool"}]
+    rag_spy.assert_not_awaited()
+
+
+def test_whisper_prompts_and_english_bdr_bdv_cues(monkeypatch):
+    """Whisper prompts cover NAU acronyms and BDR/BDV routing handles English voice queries."""
+    from unittest.mock import MagicMock
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.schemas.agent import ToolExecutionContext
+    from app.services.agent_tools_service import (
+        AgentToolDispatcher,
+        is_regulatory_policy_query,
+    )
+    from app.services.whisper_service import WHISPER_PROMPTS
+
+    class _FakeDb(AsyncSession):
+        def __init__(self) -> None:
+            pass
+
+    for mode_key in ("auto", "fr", "derja", "ar"):
+        assert "GLID" in WHISPER_PROMPTS[mode_key]
+        assert "SDIA" in WHISPER_PROMPTS[mode_key]
+
+    monkeypatch.setattr(settings, "AGENT_BDR_FIRST_ROUTING", True)
+    monkeypatch.setattr(settings, "RAG_REGULATORY_ONLY", True)
+    dispatcher = AgentToolDispatcher()
+    ctx = ToolExecutionContext(
+        session_id="sess-en",
+        campus_scope="IIT",
+        db=MagicMock(spec=_FakeDb),
+    )
+    en_calls = dispatcher.select_tools_deterministic(
+        sub_agent="1.2_Librarian",
+        message="What are the engineering programs available at IIT Sfax?",
+        intent="INQUIRE_PROGRAMS",
+        campus_scope="IIT",
+        context=ctx,
+    )
+    assert [c.tool_name for c in en_calls] == ["list_school_programs_tool"]
+    assert is_regulatory_policy_query("What is the internal regulation on exam absences?")
+    assert not is_regulatory_policy_query("What are the tuition fees for GLID at IIT?")
+
+
+def test_normalize_whisper_domain_acronyms_and_hotwords(client, monkeypatch):
+    """Phonetic acronym normalization fixes ETA/EET/USB/GLIDALITY safely and passes hotwords."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.services import whisper_service
+    from app.services.agent_tools_service import _extract_requested_degree_level
+
+    normalize = whisper_service.normalize_whisper_domain_acronyms
+    assert (
+        normalize("So, hello, what are the courses of ETA that offers in engineering?")
+        == "So, hello, what are the courses of IIT that offers in engineering?"
+    )
+    assert (
+        normalize("Bonjour, quels sont les frais de l'EET et de l'USB ?")
+        == "Bonjour, quels sont les frais de l'IIT et de l'ISB ?"
+    )
+    assert (
+        normalize("عسلامة نحب نسجل في آي آي تي و آي إس بي")
+        == "عسلامة نحب نسجل في IIT و ISB"
+    )
+    assert (
+        normalize("Bonjour, quel est le prix du programme GLIDALITY ?")
+        == "Bonjour, quel est le prix du programme GLID à l'IIT ?"
+    )
+    assert (
+        normalize("Hello, so what are the courses that offers IIT or ESB and what you recommend?")
+        == "Hello, so what are the courses that offers IIT or ISB and what you recommend?"
+    )
+    assert (
+        normalize("نحب نعرف ما هو الفرق بين ليتي و ليزا و ليزبا")
+        == "نحب نعرف ما هو الفرق بين IIT و ISA و ISB"
+    )
+    assert (
+        normalize("السلام، نحب نعرف شنو الفرق بين IIT واللياسبي وشنو تنصحني نعمل خيرا")
+        == "السلام، نحب نعرف شنو الفرق بين IIT و ISB وشنو تنصحني نعمل خيرا"
+    )
+    assert (
+        normalize("شنو الفرق بين الليتي واللياسبي والليزا؟")
+        == "شنو الفرق بين IIT و ISB و ISA؟"
+    )
+    assert (
+        normalize("نحب نسجل بليتي و فليزبا و وليازا")
+        == "نحب نسجل ب IIT و ف ISB و و ISA"
+    )
+    # Normal FR/EN text must remain strictly untouched
+    assert (
+        normalize("Bonjour, est-ce que it is good et facile ?")
+        == "Bonjour, est-ce que it is good et facile ?"
+    )
+    assert (
+        _extract_requested_degree_level("what are the courses of IIT that offers in engineering?")
+        == "cycle_ingenieur"
+    )
+
+    whisper_service.reset_faster_whisper_cache()
+    monkeypatch.setattr(settings, "WHISPER_PROVIDER", "local")
+    monkeypatch.setattr(settings, "WHISPER_ENGINE", "faster_whisper")
+    monkeypatch.setattr(settings, "WHISPER_MODEL", "whisper-large-v3-turbo")
+    monkeypatch.setattr(settings, "WHISPER_BASE_URL", "")
+
+    raw_line = "So, hello, what are the courses of ETA that offers in engineering?"
+    fake_model = MagicMock()
+    fake_model.transcribe.return_value = (
+        [SimpleNamespace(text=raw_line)],
+        SimpleNamespace(language="en", language_probability=0.99, duration=4.2),
+    )
+    monkeypatch.setattr(whisper_service, "WhisperModel", MagicMock(return_value=fake_model))
+
+    resp = client.post(
+        "/api/v1/voice-notes/transcribe",
+        files={"audio": ("question.wav", io.BytesIO(b"RIFF fake data"), "audio/wav")},
+        data={"mode": "auto", "campus_scope": "all"},
+    )
+    assert resp.status_code == 200
+    assert (
+        resp.json()["transcript"]
+        == "So, hello, what are the courses of IIT that offers in engineering?"
+    )
+    assert fake_model.transcribe.call_args.kwargs["hotwords"] == (
+        whisper_service.WHISPER_DOMAIN_HOTWORDS
+    )
+    whisper_service.reset_faster_whisper_cache()
+
+
+def test_real_voice_recordings_normalization_and_bdr_routing():
+    """Verify real-voice phonetic normalizations and BDR tool routing across 4 spoken queries."""
+    from unittest.mock import MagicMock
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.schemas.agent import ToolExecutionContext
+    from app.services.agent_tools_service import AgentToolDispatcher
+    from app.services.whisper_service import normalize_whisper_domain_acronyms
+
+    class _FakeDb(AsyncSession):
+        def __init__(self) -> None:
+            pass
+
+    # Real Whisper raw variants observed across small & large-v3-turbo
+    assert (
+        normalize_whisper_domain_acronyms("سوف نعرف ما هو LITI تقدم كـDiformation")
+        == "سوف نعرف ما هو IIT تقدم كـ des formations"
+    )
+    assert (
+        normalize_whisper_domain_acronyms("عسلامة، نحب نعرف شنوة ليتي تقدم كده فرمسيون.")
+        == "عسلامة، نحب نعرف شنوة IIT تقدم كـ des formations."
+    )
+    assert (
+        normalize_whisper_domain_acronyms("Bonjour, je veux avoir les freins de l'ISB.")
+        == "Bonjour, je veux avoir les frais de l'ISB."
+    )
+    # Non-academic French phrase must stay untouched
+    assert (
+        normalize_whisper_domain_acronyms("Les freins de la voiture sont neufs.")
+        == "Les freins de la voiture sont neufs."
+    )
+
+    dispatcher = AgentToolDispatcher()
+    ctx = ToolExecutionContext(
+        session_id="sess-real-voice",
+        campus_scope="all",
+        db=MagicMock(spec=_FakeDb),
+    )
+
+    # m1: Derja + French IIT formations
+    c1 = dispatcher.select_tools_deterministic(
+        sub_agent="1.2_Librarian",
+        message="عسلامة، نحب نعرف شنوة IIT تقدم كـ des formations.",
+        intent="INQUIRE_PROGRAMS",
+        campus_scope="all",
+        context=ctx,
+    )
+    assert c1[0].tool_name == "list_school_programs_tool"
+    assert c1[0].arguments["school_code"] == "iit"
+
+    # m2: French ISB frais
+    c2 = dispatcher.select_tools_deterministic(
+        sub_agent="1.2_Librarian",
+        message="Bonjour, je veux avoir les frais de l'ISB.",
+        intent="INQUIRE_FEES",
+        campus_scope="all",
+        context=ctx,
+    )
+    assert c2[0].tool_name == "list_school_programs_tool"
+    assert c2[0].arguments["school_code"] == "isb"
+
+    # m3: English ISA courses
+    c3 = dispatcher.select_tools_deterministic(
+        sub_agent="1.2_Librarian",
+        message="So, hello, can you give me some information about the courses that offer the ISA?",
+        intent="INQUIRE_PROGRAMS",
+        campus_scope="all",
+        context=ctx,
+    )
+    assert c3[0].tool_name == "list_school_programs_tool"
+    assert c3[0].arguments["school_code"] == "isa"
+
+    # m4: Mixed Derja + French multi-school IIT + ISB comparison
+    c4 = dispatcher.select_tools_deterministic(
+        sub_agent="1.5_Advisor",
+        message=(
+            "سلامة، نحب نعرف الفرمات التي أفضل دفعة IIT ISB، "
+            "ونحب نعرف شنوات فرق بين الفكرة ومازوس."
+        ),
+        intent="COMPARE_PROGRAMS",
+        campus_scope="all",
+        context=ctx,
+    )
+    assert c4[0].tool_name == "list_school_programs_tool"
+    assert c4[0].arguments["school_code"] is None
+    assert c4[0].arguments["limit"] == 25
+
+
+def test_derja_specialist_normalization_dual_routing_and_gpu_fallback(client, monkeypatch):
+    """Verify Tunisian Derja repairs, dual-model auto language routing, and CUDA->CPU fallback."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.services import whisper_service
+
+    normalize = whisper_service.normalize_whisper_domain_acronyms
+    assert (
+        normalize("عسلامة نحب نعرف شنوا إلي إي تي تقدم ك ديفورمسيون")
+        == "عسلامة نحب نعرف شنوا IIT تقدم كـ des formations"
+    )
+    assert (
+        normalize("السلام بالله نحب نعرف les formations دابريا إيط ISB و إي ي ت إي اسب")
+        == "السلام بالله نحب نعرف les formations دابريا IIT ISB و IIT ISB"
+    )
+    mixed_in = (
+        "السلام بالله نحب نعرف les formations qui offre d'après IIT ISB "
+        "et aussi نحب نعرف شنوا الفرق بين بين les deux facultés هذوما نزوص"
+    )
+    mixed_expected = (
+        "السلام بالله نحب نعرف les formations qui offre d'après IIT ISB "
+        "et aussi نحب نعرف شنوا الفرق بين les deux facultés هذوما الزوز"
+    )
+    assert normalize(mixed_in) == mixed_expected
+
+    # 1) Dual-model auto routing: AR/Derja triggers WHISPER_DERJA_MODEL with beam=2
+    whisper_service.reset_faster_whisper_cache()
+    monkeypatch.setattr(settings, "WHISPER_PROVIDER", "local")
+    monkeypatch.setattr(settings, "WHISPER_ENGINE", "faster_whisper")
+    monkeypatch.setattr(settings, "WHISPER_MODEL", "whisper-small")
+    monkeypatch.setattr(
+        settings,
+        "WHISPER_DERJA_MODEL",
+        "TheBiggyBang/whisper-small-tunisian-derja-ct2",
+    )
+    monkeypatch.setattr(settings, "WHISPER_DEVICE", "cpu")
+    monkeypatch.setattr(settings, "WHISPER_BEAM_SIZE", 1)
+    monkeypatch.setattr(settings, "WHISPER_DERJA_BEAM_SIZE", 2)
+    monkeypatch.setattr(settings, "WHISPER_BASE_URL", "")
+
+    primary_model = MagicMock()
+    primary_model.detect_language.return_value = ("ar", 0.84, [("ar", 0.84), ("fr", 0.10)])
+    primary_model.transcribe.return_value = (
+        [SimpleNamespace(text="Bonjour, je veux avoir les frais de l'ISB.")],
+        SimpleNamespace(language="fr", language_probability=0.98, duration=4.0),
+    )
+    derja_model = MagicMock()
+    derja_model.transcribe.return_value = (
+        [SimpleNamespace(text="عسلامة نحب نعرف شنوا إلي إي تي تقدم ك ديفورمسيون")],
+        SimpleNamespace(language="ar", language_probability=0.99, duration=5.0),
+    )
+
+    def _model_factory(name: str, **kwargs):
+        if "tunisian-derja" in name:
+            return derja_model
+        return primary_model
+
+    fake_cls = MagicMock(side_effect=_model_factory)
+    monkeypatch.setattr(whisper_service, "WhisperModel", fake_cls)
+
+    ar_resp = client.post(
+        "/api/v1/voice-notes/transcribe",
+        files={"audio": ("derja.wav", io.BytesIO(b"RIFF fake data"), "audio/wav")},
+        data={"mode": "auto", "campus_scope": "all"},
+    )
+    assert ar_resp.status_code == 200
+    ar_body = ar_resp.json()
+    assert ar_body["model_used"] == "TheBiggyBang/whisper-small-tunisian-derja-ct2"
+    assert ar_body["transcript"] == "عسلامة نحب نعرف شنوا IIT تقدم كـ des formations"
+    assert derja_model.transcribe.call_args.kwargs["language"] == "ar"
+    assert derja_model.transcribe.call_args.kwargs["beam_size"] == 2
+
+    # French clip skips Derja model cleanly and uses primary_model directly with language="fr"
+    derja_model.reset_mock()
+    primary_model.detect_language.return_value = ("fr", 0.98, [("fr", 0.98), ("ar", 0.0)])
+    fr_resp = client.post(
+        "/api/v1/voice-notes/transcribe",
+        files={"audio": ("fr.wav", io.BytesIO(b"RIFF fake fr"), "audio/wav")},
+        data={"mode": "auto", "campus_scope": "all"},
+    )
+    assert fr_resp.status_code == 200
+    assert fr_resp.json()["model_used"] == "small"
+    assert fr_resp.json()["transcript"] == "Bonjour, je veux avoir les frais de l'ISB."
+    derja_model.transcribe.assert_not_called()
+    assert primary_model.transcribe.call_args.kwargs["language"] == "fr"
+
+    # 2) WHISPER_DEVICE=auto resolves CPU when CUDA unavailable, and falls back on CUDA error
+    whisper_service.reset_faster_whisper_cache()
+    monkeypatch.setattr(settings, "WHISPER_DEVICE", "auto")
+    monkeypatch.setattr(settings, "WHISPER_COMPUTE_TYPE", "int8")
+    with patch.object(whisper_service, "_get_cuda_device_count", return_value=0):
+        assert whisper_service._resolve_whisper_device_and_compute() == ("cpu", "int8")
+
+    with patch.object(whisper_service, "_get_cuda_device_count", return_value=1):
+        assert whisper_service._resolve_whisper_device_and_compute() == ("cuda", "int8_float16")
+
+        def _cuda_oom_then_cpu(name: str, **kwargs):
+            if kwargs.get("device") == "cuda":
+                raise RuntimeError("CUDA out of memory")
+            return primary_model
+
+        monkeypatch.setattr(
+            whisper_service,
+            "WhisperModel",
+            MagicMock(side_effect=_cuda_oom_then_cpu),
+        )
+        loaded_model, _, actual_device = whisper_service._get_faster_whisper_model_with_device(
+            "whisper-small"
+        )
+        assert loaded_model is primary_model
+        assert actual_device == "cpu"
+    whisper_service.reset_faster_whisper_cache()
+
+
+
+
+

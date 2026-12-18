@@ -6,9 +6,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install curl for docker healthcheck
+# Install curl (docker healthcheck) and ffmpeg (audio decoding fallback)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
+    ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy and make entrypoint executable (SA-18: auto-migrate on startup, strip CRLF on Windows)

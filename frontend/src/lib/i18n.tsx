@@ -82,6 +82,24 @@ export interface UiDictionary {
   authStepOtp: string;
   authEmailHint: string;
   codeSentFeedback: (email: string, devCode?: string) => string;
+  voiceReviewTitle: string;
+  voiceReviewBadge: string;
+  voiceReviewHint: string;
+  voiceReviewAudioPrefix: (seconds: number) => string;
+  voiceReviewPlaceholder: string;
+  voiceTranscribingShort: string;
+  voiceTranscribingBanner: string;
+  voiceReviewControlNote: string;
+  voiceRetranscribeBtn: string;
+  voiceSendToVisionBtn: string;
+  voiceSendingBtn: string;
+  micTooShortError: string;
+  micPermissionDeniedError: string;
+  micNotFoundError: string;
+  micGenericError: (detail: string) => string;
+  micStartError: string;
+  journeyBtnLabel: string;
+  journeyBtnTooltip: string;
 }
 
 const DICTIONARIES: Record<UiLang, UiDictionary> = {
@@ -119,7 +137,7 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
     thinking: 'VISION prépare votre réponse…',
     uploadingVlm: 'Analyse de votre relevé en cours…',
     recordingTitle: 'Enregistrement vocal',
-    recordingHint: 'Parlez naturellement en Français, Derja ou Arabe',
+    recordingHint: 'Parlez naturellement en Français, Anglais, Arabe ou Derja',
     cancel: 'Annuler',
     transcribe: 'Transcrire',
     footerDisclaimer:
@@ -189,6 +207,26 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
       devCode
         ? `Code envoyé à ${email} (pré-rempli automatiquement en mode local : ${devCode}).`
         : `Un code de vérification à 6 chiffres a été envoyé à ${email}.`,
+    voiceReviewTitle: 'Vérification de votre note vocale',
+    voiceReviewBadge: 'Relecture requise',
+    voiceReviewHint: 'Relisez ou ajustez le texte avant l’envoi à VISION.',
+    voiceReviewAudioPrefix: (seconds) => `Audio (${seconds}s) · `,
+    voiceReviewPlaceholder: 'Transcription de votre message vocal (modifiable)...',
+    voiceTranscribingShort: 'Transcription en cours…',
+    voiceTranscribingBanner: 'Transcription vocale en cours… Veuillez patienter.',
+    voiceReviewControlNote: 'Vous gardez le contrôle avant envoi.',
+    voiceRetranscribeBtn: 'Re-transcrire',
+    voiceSendToVisionBtn: 'Envoyer à VISION',
+    voiceSendingBtn: 'Envoi…',
+    micTooShortError:
+      'Enregistrement audio trop court ou vide. Parlez au moins 1 seconde puis cliquez sur Transcrire.',
+    micPermissionDeniedError:
+      'Accès au microphone refusé. Autorisez le microphone dans votre navigateur.',
+    micNotFoundError: 'Aucun microphone détecté sur cet appareil.',
+    micGenericError: (detail) => `Erreur microphone : ${detail}`,
+    micStartError: 'Impossible de démarrer l’enregistrement audio.',
+    journeyBtnLabel: 'Parcours',
+    journeyBtnTooltip: 'Relevé VLM, QCM & Rendez-vous',
   },
   en: {
     brandSubtitle: 'IIT · ISB · ISA — NAU Sfax',
@@ -224,7 +262,7 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
     thinking: 'VISION is preparing your answer…',
     uploadingVlm: 'Analyzing your transcript…',
     recordingTitle: 'Voice recording',
-    recordingHint: 'Speak naturally in French, Arabic, or Derja',
+    recordingHint: 'Speak naturally in English, French, Arabic, or Derja',
     cancel: 'Cancel',
     transcribe: 'Transcribe',
     footerDisclaimer:
@@ -294,6 +332,26 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
       devCode
         ? `Code sent to ${email} (auto-filled in local dev mode: ${devCode}).`
         : `A 6-digit verification code has been sent to ${email}.`,
+    voiceReviewTitle: 'Review your voice note',
+    voiceReviewBadge: 'Review required',
+    voiceReviewHint: 'Review or edit the text before sending it to VISION.',
+    voiceReviewAudioPrefix: (seconds) => `Audio (${seconds}s) · `,
+    voiceReviewPlaceholder: 'Voice note transcription (editable)...',
+    voiceTranscribingShort: 'Transcribing…',
+    voiceTranscribingBanner: 'Voice transcription in progress… Please wait.',
+    voiceReviewControlNote: 'You stay in full control before sending.',
+    voiceRetranscribeBtn: 'Re-transcribe',
+    voiceSendToVisionBtn: 'Send to VISION',
+    voiceSendingBtn: 'Sending…',
+    micTooShortError:
+      'Audio recording is too short or empty. Speak for at least 1 second then click Transcribe.',
+    micPermissionDeniedError:
+      'Microphone access denied. Please allow microphone access in your browser.',
+    micNotFoundError: 'No microphone detected on this device.',
+    micGenericError: (detail) => `Microphone error: ${detail}`,
+    micStartError: 'Unable to start audio recording.',
+    journeyBtnLabel: 'Journey',
+    journeyBtnTooltip: 'Transcript VLM, Quiz & Interview Booking',
   },
   ar: {
     brandSubtitle: 'IIT · ISB · ISA — الجامعة الأمريكية الخاصة بصفاقس',
@@ -329,7 +387,7 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
     thinking: 'VISION بصدد إعداد الإجابة…',
     uploadingVlm: 'جاري تحليل كشف الأعداد…',
     recordingTitle: 'تسجيل صوتي',
-    recordingHint: 'تحدث بطبيعتك بالعربية، الدارجة أو الفرنسية',
+    recordingHint: 'تحدث بطبيعتك بالعربية، الدارجة، الفرنسية أو الإنجليزية',
     cancel: 'إلغاء',
     transcribe: 'تحويل إلى نص',
     footerDisclaimer:
@@ -399,6 +457,26 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
       devCode
         ? `تم إرسال الرمز إلى ${email} (تم ملؤه تلقائياً في الوضع المحلي: ${devCode}).`
         : `تم إرسال رمز تحقق من 6 أرقام إلى ${email}.`,
+    voiceReviewTitle: 'مراجعة رسالتك الصوتية',
+    voiceReviewBadge: 'مراجعة مطلوبة',
+    voiceReviewHint: 'راجع أو عدّل النص قبل إرساله إلى VISION.',
+    voiceReviewAudioPrefix: (seconds) => `تسجيل (${seconds} ث) · `,
+    voiceReviewPlaceholder: 'نص الرسالة الصوتية (قابل للتعديل)...',
+    voiceTranscribingShort: 'جاري التحويل إلى نص…',
+    voiceTranscribingBanner: 'جاري تحويل الصوت إلى نص… يرجى الانتظار.',
+    voiceReviewControlNote: 'أنت تتحكم بالكامل قبل الإرسال.',
+    voiceRetranscribeBtn: 'إعادة التحويل',
+    voiceSendToVisionBtn: 'إرسال إلى VISION',
+    voiceSendingBtn: 'جاري الإرسال…',
+    micTooShortError:
+      'التسجيل الصوتي قصير جداً أو فارغ. تحدث لثانية واحدة على الأقل ثم اضغط على تحويل إلى نص.',
+    micPermissionDeniedError:
+      'تم رفض الوصول إلى الميكروفون. يرجى السماح به من إعدادات المتصفح.',
+    micNotFoundError: 'لم يتم اكتشاف أي ميكروفون على هذا الجهاز.',
+    micGenericError: (detail) => `خطأ في الميكروفون: ${detail}`,
+    micStartError: 'تعذّر بدء التسجيل الصوتي.',
+    journeyBtnLabel: 'المسار',
+    journeyBtnTooltip: 'كشف الأعداد، الاختبار التوجيهي والمقابلة',
   },
 };
 

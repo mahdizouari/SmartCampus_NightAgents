@@ -471,6 +471,11 @@ export interface VoiceNoteTranscribeResponse {
   requires_review: boolean;
   audio_filename?: string;
   duration_seconds?: number;
+  detected_language?: string | null;
+  language_probability?: number | null;
+  provider?: string | null;
+  model_used?: string | null;
+  latency_ms?: number | null;
 }
 
 export interface VoiceNoteProcessRequest {
@@ -497,6 +502,7 @@ export interface VoiceNoteProcessResponse {
   recommendations?: TrackRecommendation[];
   actionPrompt?: ChatActionPrompt;
   citations?: SourceCitation[];
+  tool_calls?: ToolCallTrace[];
   crag_status?: CragStatus;
   has_grounding?: boolean;
   rolling_summary?: string | null;
