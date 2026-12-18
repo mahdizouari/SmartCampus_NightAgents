@@ -36,6 +36,8 @@ export interface ChatResponse {
   candidate_status?: CandidateStatus;
   crag_status?: CragStatus;
   has_grounding?: boolean;
+  data_sources_used?: string[];
+  control_loop_iterations?: number;
   provider?: string;
   model_used?: string;
   tool_calls?: ToolCallTrace[];
@@ -64,12 +66,24 @@ function nextServiceMsgId(prefix: string): string {
   return `${prefix}-${Date.now()}-${serviceMsgCounter}`;
 }
 
+/**
+ * Strip accidental reasoning blocks (<think>...</think>) or unclosed leading <think>
+ * during live SSE streaming so users only see clean, verified French output.
+ */
+export function sanitizeStreamText(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .replace(/^\s+/, (m) => (m.includes('\n') ? '' : m));
+}
+
 function mapChatResponseToMessage(res: ChatResponse, msgId?: string): ChatMessage {
   return {
     id: msgId || nextServiceMsgId('vis'),
     sender: 'vision',
     subAgent: res.subAgent || res.sub_agent,
-    content: res.reply || res.reply_text || '',
+    content: sanitizeStreamText(res.reply || res.reply_text || ''),
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     detected_language: res.detected_language,
     detectedDialect: res.detectedDialect,
@@ -88,6 +102,8 @@ function mapChatResponseToMessage(res: ChatResponse, msgId?: string): ChatMessag
     })),
     cragStatus: res.crag_status ?? undefined,
     hasGrounding: res.has_grounding ?? undefined,
+    dataSourcesUsed: res.data_sources_used?.length ? res.data_sources_used : undefined,
+    controlLoopIterations: res.control_loop_iterations ?? undefined,
     toolCalls: res.tool_calls,
     actionPrompt: res.actionPrompt,
     actorStage: res.actor_stage
@@ -253,8 +269,13 @@ class ChatService {
             continue;
           }
           if (evt.type === 'token' && typeof evt.content === 'string') {
+            const prevClean = sanitizeStreamText(accumulatedText);
             accumulatedText += evt.content;
-            callbacks.onToken(evt.content);
+            const nextClean = sanitizeStreamText(accumulatedText);
+            const cleanDelta = nextClean.slice(prevClean.length);
+            if (cleanDelta) {
+              callbacks.onToken(cleanDelta);
+            }
           } else if (evt.type === 'done' && evt.payload) {
             const returnedSid = evt.payload.sessionId || evt.payload.session_id;
             if (returnedSid) {

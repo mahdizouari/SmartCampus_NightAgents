@@ -1451,6 +1451,7 @@ class VisionSupervisor:
         # Proactively prepend full PostgreSQL program catalog on program-listing queries
         # so VISION never omits active filières or confuses IIT/ISB/ISA school boundaries
         # (skip when caller explicitly supplied context_chunks).
+        catalog_chunks_injected = False
         if (
             db_session is not None
             and not state.get("retrieved_chunks")
@@ -1473,6 +1474,7 @@ class VisionSupervisor:
                 base_chunks = [*prepended, *base_chunks]
                 rag_crag_status = "GROUNDED"
                 rag_has_grounding = True
+                catalog_chunks_injected = True
 
         if base_chunks:
             _, base_chunks = llm_mod._select_and_format_rag_chunks(base_chunks, max_tokens=1500)
@@ -1518,6 +1520,7 @@ class VisionSupervisor:
                 intent=intent_name,
                 is_authenticated=bool(state.get("is_authenticated", False)),
                 citations=citations_models,
+                user_message=req_payload.message,
             )
             model_used = "smartcampus-fallback-v1"
             used_fallback = True
@@ -1556,6 +1559,7 @@ class VisionSupervisor:
                     intent=intent_name,
                     is_authenticated=bool(state.get("is_authenticated", False)),
                     citations=citations_models,
+                    user_message=req_payload.message,
                 )
                 model_used = "smartcampus-fallback-v1"
                 used_fallback = True
@@ -1567,12 +1571,25 @@ class VisionSupervisor:
             if disclaimer not in reply_text:
                 reply_text = f"{reply_text.rstrip()}\n\n{disclaimer}"
 
+        data_sources_used: list[str] = list((rag_tool_meta or {}).get("data_sources_used") or [])
+        control_loop_iterations = (rag_tool_meta or {}).get("control_loop_iterations")
+        if not data_sources_used:
+            if rag_has_grounding or rag_tool_ran:
+                data_sources_used.append("BDV_RAG")
+            if catalog_chunks_injected or any(
+                (t.get("status") == "EXECUTED" and t.get("tool_name") != "rag_hybrid_search_tool")
+                for t in (state.get("tool_calls") or [])
+            ):
+                data_sources_used.append("BDR_SQL")
+
         return {
             "draft_reply": reply_text,
             "citations": citations_dicts,
             "retrieved_chunks": base_chunks,
             "crag_status": rag_crag_status,
             "has_grounding": rag_has_grounding,
+            "data_sources_used": data_sources_used,
+            "control_loop_iterations": control_loop_iterations,
             "provider": provider,
             "model_used": model_used,
             "used_fallback": used_fallback,
@@ -2787,6 +2804,8 @@ class VisionSupervisor:
             candidate_status=final_candidate_status,
             crag_status=final_state.get("crag_status"),
             has_grounding=final_state.get("has_grounding"),
+            data_sources_used=list(final_state.get("data_sources_used") or []),
+            control_loop_iterations=final_state.get("control_loop_iterations"),
         )
 
         return VisionTurnOutput(

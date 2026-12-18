@@ -212,7 +212,8 @@ _GRATITUDE_OR_COMPLIMENT_RE = re.compile(
     r"thanks?(\s+(a\s+lot|so\s+much|very\s+much|vision))?|"
     r"thank\s+you(\s+(so\s+much|very\s+much|vision))?|"
     r"thx|ty|tysm|appreciate\s+it|"
-    r"yaa?ychek|ya3a?ychek|3aychek|aychek|ya3tik\s+sa7a|yaatik\s+saha|"
+    r"yaa?ychek|ya3a?ychek|y3aych[aei]k|3aych[ei]k|aych[ei]k|acyhek|yaa?yichk|yaa?ychik|"
+    r"ya3tik\s+sa7a|yaatik\s+saha|"
     r"barakallahu?\s+fik|baraka\s+allahou?\s+fik|chokran|shokran|shukran|"
     r"يعيشك|يعطيك\s+الصحة|شكرا|شكراً|بارك\s+الله\s+فيك|ميرسي|"
     r"parfait|super|g[ée]nial|excellent|top|bravo|awesome|great|nice|perfect|good\s+job|"
@@ -1236,12 +1237,15 @@ def _build_messages(
         else:
             system_content += (
                 "\n[CONSIGNE DE TOUR CONVERSATIONNEL — REMERCIEMENT / COMPLIMENT]\n"
-                "L'utilisateur vient de te remercier ou de te complimenter.\n"
+                "L'utilisateur vient de te remercier ou de te complimenter "
+                "(y compris en derja/arabizi tunisien : « yaaychek », « 3aychek », « acyhek » "
+                "= « Merci beaucoup »).\n"
                 "- Ne t'excuse pas, ne mentionne aucun document manquant, ne cite aucune source "
-                "[Source N] et ne renvoie pas vers le secrétariat.\n"
+                "[Source N], n'écris JAMAIS « Remarque : la correspondance... » et ne renvoie "
+                "pas vers le secrétariat.\n"
                 "- Réponds chaleureusement et naturellement en 1 seule phrase courte en français "
-                "pour accueillir son remerciement et l'inviter à revenir pour toute autre "
-                "question.\n"
+                "(ex. « Avec plaisir ! » ou « Je vous en prie ! ») pour accueillir son "
+                "remerciement et l'inviter à revenir pour toute autre question.\n"
             )
     elif formatted_chunks:
         system_content += (
@@ -1334,6 +1338,14 @@ def _build_messages(
             getattr(turn, "content", None)
             or (turn.get("content") if isinstance(turn, dict) else "")
         )
+        if role == "assistant":
+            # Strip prior low-confidence disclaimer footers so the LLM never mimics them
+            content = re.sub(
+                r"\n*Remarque\s*:\s*la correspondance avec les extraits officiels.*$",
+                "",
+                content,
+                flags=re.IGNORECASE | re.DOTALL,
+            ).rstrip()
         if formatted_chunks and role == "assistant" and len(content) > 900:
             # Trim at the last complete sentence boundary without appending "..." so the LLM
             # never mimics ellipsis truncation in its own generated replies.
@@ -1352,6 +1364,7 @@ def _generate_deterministic_fallback_reply(
     intent: str,
     is_authenticated: bool,
     citations: list[ChatCitation],
+    user_message: str = "",
 ) -> str:
     """Safe, zero-hallucination fallback reply when no external LLM API key is configured."""
     if settings.LLM_FORCE_FRENCH_OUTPUT:
@@ -1491,6 +1504,18 @@ def _generate_deterministic_fallback_reply(
             "Licence, Cycle Ingénieur) et de l'ISB (Licences et Masters en Business & Management), "
             "ainsi que l'extension ISA. Précisez votre diplôme actuel et la filière souhaitée "
             "pour consulter les données officielles du catalogue."
+        )
+
+    conv_kind = classify_conversational_turn(user_message)
+    if conv_kind == "gratitude":
+        return (
+            "Avec plaisir ! N'hésitez pas si vous avez d'autres questions sur l'IIT, "
+            "l'ISB ou l'ISA."
+        )
+    if conv_kind == "acknowledgement":
+        return (
+            "Parfait ! N'hésitez pas à me solliciter si vous avez besoin d'autres informations ou "
+            "pour passer à l'étape suivante."
         )
 
     return (

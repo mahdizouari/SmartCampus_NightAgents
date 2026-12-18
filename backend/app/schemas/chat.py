@@ -166,6 +166,15 @@ class ChatMessageResponse(BaseModel):
         default=None,
         description="Whether the reply is grounded in official retrieved corpus chunks (SA-63).",
     )
+    data_sources_used: list[str] = Field(
+        default_factory=list,
+        description="Active data stores used on this turn: BDR_SQL and/or BDV_RAG (SA-101).",
+    )
+    control_loop_iterations: int | None = Field(
+        default=None,
+        ge=0,
+        description="Number of bounded agent control-loop iterations executed (PR #144).",
+    )
 
 
 class LlmHealthResponse(BaseModel):

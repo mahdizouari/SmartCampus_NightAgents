@@ -433,3 +433,27 @@ def test_corpus_indexer_infers_reglement_and_bourse_categories():
     assert _infer_category_from_filename("guide-reglement-interieur.md") == "reglement"
     assert _infer_category_from_filename("bourses.md") == "admission_rules"
     assert _infer_category_from_filename("procedure-et-frais-dinscription.md") == "fees_schedule"
+
+
+def test_chat_message_response_exposes_bdr_bdv_metadata():
+    """Verify ChatMessageResponse carries data_sources_used and control_loop_iterations (SA-101)."""
+    from app.schemas.chat import ChatMessageResponse
+
+    resp = ChatMessageResponse(
+        session_id="sess-sa101",
+        sessionId="sess-sa101",
+        reply_text="Frais IIT vérifiés.",
+        reply="Frais IIT vérifiés.",
+        sub_agent="1.2_Librarian",
+        subAgent="1.2_Librarian",
+        detected_language="fr",
+        detectedDialect="French",
+        intent="INQUIRE_PROGRAMS",
+        provider="ollama",
+        model_used="qwen3:8b",
+        latency_ms=120,
+        data_sources_used=["BDR_SQL", "BDV_RAG"],
+        control_loop_iterations=2,
+    )
+    assert resp.data_sources_used == ["BDR_SQL", "BDV_RAG"]
+    assert resp.control_loop_iterations == 2

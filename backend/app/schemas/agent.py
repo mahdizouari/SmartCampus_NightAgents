@@ -479,6 +479,8 @@ class VisionAgentState(TypedDict, total=False):
     citations: list[dict[str, Any]]
     crag_status: CragStatus | None
     has_grounding: bool | None
+    data_sources_used: list[str]
+    control_loop_iterations: int | None
     action_prompt: ActionPrompt | None
     suggested_actions: list[str]
 

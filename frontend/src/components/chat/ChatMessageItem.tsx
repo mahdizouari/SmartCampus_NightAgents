@@ -177,6 +177,26 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                   : `Template · ${message.modelUsed}`}
               </span>
             )}
+            {message.dataSourcesUsed?.map((src) => {
+              const isBdr = src === 'BDR_SQL';
+              return (
+                <span
+                  key={src}
+                  title={
+                    isBdr
+                      ? 'Données structurées PostgreSQL (BDR)'
+                      : 'Documents officiels vectoriels (BDV pgvector)'
+                  }
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                    isBdr
+                      ? 'bg-sky-50 text-sky-700 border-sky-200'
+                      : 'bg-violet-50 text-violet-700 border-violet-200'
+                  }`}
+                >
+                  {isBdr ? 'BDR · SQL' : src === 'BDV_RAG' ? 'BDV · RAG' : src}
+                </span>
+              );
+            })}
           </div>
 
           {/* Editorial Light-Mode Bubble */}

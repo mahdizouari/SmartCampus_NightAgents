@@ -233,6 +233,8 @@ export interface ChatMessage {
   toolCalls?: ToolCallTrace[];
   cragStatus?: CragStatus;
   hasGrounding?: boolean;
+  dataSourcesUsed?: string[];
+  controlLoopIterations?: number;
   recommendations?: TrackRecommendation[];
   actionPrompt?: ChatActionPrompt;
   actorStage?: ActorStage;

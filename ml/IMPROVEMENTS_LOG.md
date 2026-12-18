@@ -129,6 +129,14 @@ Central engineering log of every diagnosed issue, root cause, implemented fix, a
   - Added structured warning logs (`model`, `finish_reason`, `len`, `head`, `tail`) on any remaining parse failure.
 - **Improvement:** Dense scanned university/Bac transcripts (`15–30` modules) extract cleanly without brittle `502` failures while preserving strict HITL manual-review flags when truncated.
 
+### 1.14 `[SA-101]` Chat UI `BDR · SQL` / `BDV · RAG` Source Badges & SSE `<think>` Sanitizer
+- **Problem:** `ChatMessageResponse` and the Next.js chat UI (`ChatMessageItem.tsx`) did not surface whether a turn was grounded in structured PostgreSQL (`BDR_SQL`) vs regulatory `pgvector` (`BDV_RAG`), and any stray `<think>...</think>` block during SSE streaming could briefly flash before the final payload arrived.
+- **Root Cause:** `VisionSupervisor.run_turn()` did not copy `data_sources_used` or `control_loop_iterations` from `rag_tool_meta` onto `ChatMessageResponse`, and `chat-service.ts` forwarded raw SSE token deltas without stripping `<think>` tags.
+- **Solution:**
+  - Exposed `data_sources_used` and `control_loop_iterations` on `VisionAgentState` and `ChatMessageResponse` (`backend/app/schemas/chat.py`, `agent.py`, `vision_supervisor.py`).
+  - Added `sanitizeStreamText()` in `frontend/src/services/chat-service.ts` and `BDR · SQL` / `BDV · RAG` badges in `frontend/src/components/chat/ChatMessageItem.tsx`.
+- **Improvement:** Real-time SSE streaming never leaks `<think>` reasoning tags, and candidates/jurors immediately see whether each verified answer came from `BDR · SQL`, `BDV · RAG`, or both.
+
 ---
 
 ## 2. Planned Next Improvements (Roadmap)
