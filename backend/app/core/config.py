@@ -125,6 +125,8 @@ class Settings(BaseSettings):
     WHISPER_COMPUTE_TYPE: str = "int8"  # int8 | float16 | float32
     WHISPER_VAD_FILTER: bool = True
     WHISPER_BEAM_SIZE: int = 5
+    WHISPER_DERJA_MODEL: str = ""
+    WHISPER_DERJA_BEAM_SIZE: int = 2
 
     # Binary File & Object Storage Adapter Settings (SA-50)
     STORAGE_ROOT: str = "storage"

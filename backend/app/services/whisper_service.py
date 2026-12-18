@@ -93,7 +93,7 @@ ALLOWED_AUDIO_MIME_TYPES = {
 # Targeted Whisper hotwords boosting decoder probability for NAU school & program names
 WHISPER_DOMAIN_HOTWORDS = (
     "IIT ISB ISA NAU Sfax GLID SDIA LBA MBA Prépa "
-    "Licence Mastère Architecture ingénierie frais règlement"
+    "formations facultés Licence Mastère Architecture ingénierie frais règlement"
 )
 
 # Domain-specific prompts guiding Whisper on academic terminology, code-switching & Tunisian dialect
@@ -122,6 +122,12 @@ WHISPER_PROMPTS: dict[VoiceNoteMode, str] = {
         "فما، برشا، كيفاش، شنوة، قداش."
     ),
 }
+
+# Clean NAU terminology prompt tailored for the Tunisian Derja/FR/EN code-switching model
+WHISPER_DERJA_SPECIALIST_PROMPT = (
+    "SmartCampus NAU Sfax: IIT, ISB, ISA, GLID, SDIA, LBA, MBA, Prépa, "
+    "Licence, Mastère, formations, facultés, frais, ingénierie."
+)
 
 # Mock transcripts when WHISPER_PROVIDER=mock or external API key is unset (offline/test fallback)
 MOCK_VOICE_TRANSCRIPTS: dict[VoiceNoteMode, str] = {
@@ -269,15 +275,20 @@ _ACRONYM_NORMALIZATION_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         r"\1frais\2",
     ),
-    # Derja-French "كـ des formations" phonetic repair
+    # Derja-French "كـ des formations" & dialectal ASR repair
     (
         re.compile(r"كـ\s*(?:Diformation|Deformation|d['’]?information)\b", re.IGNORECASE),
         "كـ des formations",
     ),
     (
-        re.compile(r"(?:كده|كدا)\s*(?:فرمسيون|فرماسيون|فورمسيون|فورماسيون)(?=\s|$|[؟?.!،,])"),
+        re.compile(
+            r"(?:كـ?|كده|كدا)\s*(?:ديفورمسيون|ديفورماسيون|ديفرمسيون|"
+            r"فرمسيون|فرماسيون|فورمسيون|فورماسيون)(?=\s|$|[؟?.!،,])"
+        ),
         "كـ des formations",
     ),
+    (re.compile(r"هذوما\s+نزوص(?=\s|$|[؟?.!،,])"), "هذوما الزوز"),
+    (re.compile(r"(^|\s)(بين|في|من|على)\s+\2(?=\s|$|[؟?.!،,])"), r"\1\2"),
     # Unambiguous phonetic mis-hearings of IIT (e.g. "EET", "courses of ETA", "at ETA")
     (re.compile(r"\bE\.?E\.?T\.?\b"), "IIT"),
     (
@@ -348,15 +359,16 @@ _ARABIC_SCHOOL_RULES: tuple[
     tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...
 ] = (
     _compile_arabic_school_rule(
-        r"ليتي|لييتي|لإيتي|لأيتي|إيتي|اييتي|ليتـ?ي|"
-        r"آي\s*آي\s*تي|إي\s*إي\s*تي|اي\s*اي\s*تي|إي\s*تي",
+        r"ليتي|لييتي|لإيتي|لأيتي|إيتي|اييتي|ليتـ?ي|إيط|"
+        r"إلي\s+إي\s*تي|إلي\s+إيطاي|إيطاي|الإيطاي|"
+        r"آي\s*آي\s*تي|إي\s*إي\s*تي|اي\s*اي\s*تي|إي\s*تي|إي\s+ي\s+ت",
         "IIT",
     ),
     _compile_arabic_school_rule(
         r"لياسبي|لياسب|ليزبي|ليزبا|ليسب|ليسبا|ليسبي|"
         r"لإياسبي|لإيزبي|لإيزبا|لإيسب|إياسبي|اياسبي|"
         r"إيزبي|إيزبا|إيسب|ايسب|ياسبي|"
-        r"آي\s*إس\s*بي|إي\s*إس\s*بي|اي\s*اس\s*بي|إي\s*أس\s*بي|اي\s*أس\s*بي",
+        r"آي\s*إس\s*بي|إي\s*إس\s*بي|اي\s*اس\s*بي|إي\s*أس\s*بي|اي\s*أس\s*بي|إي\s*اسب|إي\s*اس\s*ب",
         "ISB",
     ),
     _compile_arabic_school_rule(
@@ -380,7 +392,63 @@ def normalize_whisper_domain_acronyms(text: str) -> str:
     return " ".join(cleaned.split())
 
 
-def _get_faster_whisper_model(raw_model: str) -> tuple[Any, str]:
+def _get_cuda_device_count() -> int:
+    """Return available CUDA GPUs for CTranslate2 without crashing when GPU/drivers are absent."""
+    try:
+        import ctranslate2  # type: ignore[import-not-found]
+
+        return int(ctranslate2.get_cuda_device_count())
+    except Exception:
+        return 0
+
+
+def _resolve_whisper_device_and_compute(*, force_cpu: bool = False) -> tuple[str, str]:
+    """Resolve runtime device & compute_type safely (`auto` -> CUDA when available else CPU)."""
+    raw_device = (settings.WHISPER_DEVICE or "cpu").strip().lower() or "cpu"
+    raw_compute = (settings.WHISPER_COMPUTE_TYPE or "int8").strip().lower() or "int8"
+
+    if force_cpu:
+        return "cpu", "int8" if raw_compute == "int8_float16" else raw_compute
+
+    if raw_device == "cuda":
+        device = "cuda"
+    elif raw_device == "auto":
+        device = "cuda" if _get_cuda_device_count() > 0 else "cpu"
+    else:
+        device = "cpu"
+
+    if device == "cuda":
+        compute_type = "int8_float16" if raw_compute == "int8" else raw_compute
+    else:
+        compute_type = "int8" if raw_compute == "int8_float16" else raw_compute
+    return device, compute_type
+
+
+def _load_whisper_model_instance(
+    resolved_model: str,
+    device: str,
+    compute_type: str,
+) -> Any:
+    model_kwargs: dict[str, Any] = {
+        "device": device,
+        "compute_type": compute_type,
+    }
+    if device == "cpu":
+        model_kwargs["cpu_threads"] = min(12, os.cpu_count() or 4)
+    logger.info(
+        "Loading local faster-whisper model='%s' (device=%s, compute_type=%s).",
+        resolved_model,
+        device,
+        compute_type,
+    )
+    return WhisperModel(resolved_model, **model_kwargs)
+
+
+def _get_faster_whisper_model_with_device(
+    raw_model: str,
+    *,
+    force_cpu: bool = False,
+) -> tuple[Any, str, str]:
     if WhisperModel is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -389,28 +457,66 @@ def _get_faster_whisper_model(raw_model: str) -> tuple[Any, str]:
             ),
         )
     resolved_model = _resolve_faster_whisper_model_name(raw_model)
-    device = (settings.WHISPER_DEVICE or "cpu").strip().lower() or "cpu"
-    compute_type = (settings.WHISPER_COMPUTE_TYPE or "int8").strip().lower() or "int8"
+    device, compute_type = _resolve_whisper_device_and_compute(force_cpu=force_cpu)
     cache_key = (resolved_model, device, compute_type)
 
     with _whisper_model_lock:
         cached = _whisper_model_cache.get(cache_key)
         if cached is None:
-            model_kwargs: dict[str, Any] = {
-                "device": device,
-                "compute_type": compute_type,
-            }
-            if device == "cpu":
-                model_kwargs["cpu_threads"] = min(12, os.cpu_count() or 4)
-            logger.info(
-                "Loading local faster-whisper model='%s' (device=%s, compute_type=%s).",
-                resolved_model,
-                device,
-                compute_type,
-            )
-            cached = WhisperModel(resolved_model, **model_kwargs)
+            try:
+                cached = _load_whisper_model_instance(resolved_model, device, compute_type)
+            except (RuntimeError, OSError, ValueError) as exc:
+                if device != "cuda":
+                    raise
+                logger.warning(
+                    "Whisper CUDA load failed for '%s' (%s); falling back cleanly to CPU int8.",
+                    resolved_model,
+                    exc,
+                )
+                device, compute_type = _resolve_whisper_device_and_compute(force_cpu=True)
+                cache_key = (resolved_model, device, compute_type)
+                cached = _whisper_model_cache.get(cache_key)
+                if cached is None:
+                    cached = _load_whisper_model_instance(resolved_model, device, compute_type)
             _whisper_model_cache[cache_key] = cached
+    return cached, resolved_model, device
+
+
+def _get_faster_whisper_model(raw_model: str) -> tuple[Any, str]:
+    cached, resolved_model, _ = _get_faster_whisper_model_with_device(raw_model)
     return cached, resolved_model
+
+
+def _detect_audio_language(model: Any, audio_input: Any) -> tuple[str | None, float | None, float]:
+    """Detect top language and Arabic probability using faster-whisper, safely handling mocks."""
+    detect_fn = getattr(model, "detect_language", None)
+    if not callable(detect_fn):
+        return None, None, 0.0
+    try:
+        detected = detect_fn(audio_input)
+        if not isinstance(detected, (tuple, list)) or len(detected) < 3:
+            return None, None, 0.0
+        top_lang, top_prob_raw, all_probs = detected[0], detected[1], detected[2]
+        if not isinstance(top_lang, str):
+            return None, None, 0.0
+        top_prob = float(top_prob_raw) if isinstance(top_prob_raw, (int, float)) else None
+        ar_prob = 0.0
+        if isinstance(all_probs, dict):
+            raw_ar = all_probs.get("ar", 0.0)
+            ar_prob = float(raw_ar) if isinstance(raw_ar, (int, float)) else 0.0
+        elif isinstance(all_probs, (list, tuple)):
+            for item in all_probs:
+                if (
+                    isinstance(item, (tuple, list))
+                    and len(item) >= 2
+                    and item[0] == "ar"
+                    and isinstance(item[1], (int, float))
+                ):
+                    ar_prob = float(item[1])
+                    break
+        return top_lang, top_prob, ar_prob
+    except Exception:
+        return None, None, 0.0
 
 
 def _decode_audio_to_float32_waveform(tmp_path: str) -> Any:
@@ -446,6 +552,34 @@ def _decode_audio_to_float32_waveform(tmp_path: str) -> Any:
     return np.frombuffer(proc.stdout, np.int16).astype(np.float32) / 32768.0
 
 
+def _run_model_transcribe_with_cpu_fallback(
+    *,
+    raw_model_name: str,
+    model: Any,
+    resolved_model: str,
+    active_device: str,
+    audio_input: Any,
+    transcribe_kwargs: dict[str, Any],
+) -> tuple[list[Any], Any, str]:
+    try:
+        segments, info = model.transcribe(audio_input, **transcribe_kwargs)
+        return list(segments), info, resolved_model
+    except (RuntimeError, OSError, ValueError) as exc:
+        if active_device != "cuda":
+            raise
+        logger.warning(
+            "Whisper CUDA transcription failed for '%s' (%s); retrying on CPU int8.",
+            resolved_model,
+            exc,
+        )
+        cpu_model, cpu_resolved, _ = _get_faster_whisper_model_with_device(
+            raw_model_name,
+            force_cpu=True,
+        )
+        segments, info = cpu_model.transcribe(audio_input, **transcribe_kwargs)
+        return list(segments), info, cpu_resolved
+
+
 def _transcribe_with_faster_whisper_sync(
     file_bytes: bytes,
     filename: str | None,
@@ -457,14 +591,49 @@ def _transcribe_with_faster_whisper_sync(
     if ext.lstrip(".") not in ALLOWED_AUDIO_EXTENSIONS:
         ext = ".webm"
 
-    model, resolved_model = _get_faster_whisper_model(settings.WHISPER_MODEL)
+    primary_raw_name = settings.WHISPER_MODEL
+    derja_raw_name = (settings.WHISPER_DERJA_MODEL or "").strip()
+
+    # Load primary only upfront unless explicit ar/derja specialist applies
+    if language == "ar" and derja_raw_name:
+        try:
+            active_model, active_resolved, active_device = _get_faster_whisper_model_with_device(
+                derja_raw_name
+            )
+            selected_raw_name = derja_raw_name
+            effective_prompt = WHISPER_DERJA_SPECIALIST_PROMPT
+            effective_beam = max(1, int(settings.WHISPER_DERJA_BEAM_SIZE))
+            effective_lang: str | None = "ar"
+        except Exception as exc:
+            logger.warning(
+                "Whisper Derja specialist '%s' unavailable (%s); using primary '%s'.",
+                derja_raw_name,
+                exc,
+                primary_raw_name,
+            )
+            active_model, active_resolved, active_device = _get_faster_whisper_model_with_device(
+                primary_raw_name
+            )
+            selected_raw_name = primary_raw_name
+            effective_prompt = prompt
+            effective_beam = max(1, int(settings.WHISPER_BEAM_SIZE))
+            effective_lang = language
+    else:
+        active_model, active_resolved, active_device = _get_faster_whisper_model_with_device(
+            primary_raw_name
+        )
+        selected_raw_name = primary_raw_name
+        effective_prompt = prompt
+        effective_beam = max(1, int(settings.WHISPER_BEAM_SIZE))
+        effective_lang = language
+
     tmp_path = ""
     try:
         with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
             tmp.write(file_bytes)
             tmp_path = tmp.name
 
-        is_mock_model = "unittest.mock" in type(model).__module__
+        is_mock_model = "unittest.mock" in type(active_model).__module__
         if is_mock_model:
             audio_input: Any = tmp_path
         else:
@@ -476,10 +645,36 @@ def _transcribe_with_faster_whisper_sync(
                     detail=f"Fichier audio invalide ou illisible : {exc}",
                 ) from exc
 
+        detected_lang_hint: str | None = None
+        if language is None and derja_raw_name:
+            det_lang, _det_prob, ar_prob = _detect_audio_language(active_model, audio_input)
+            if det_lang == "ar" or ar_prob >= 0.20:
+                try:
+                    derja_model, derja_resolved, derja_device = (
+                        _get_faster_whisper_model_with_device(derja_raw_name)
+                    )
+                    active_model = derja_model
+                    active_resolved = derja_resolved
+                    active_device = derja_device
+                    selected_raw_name = derja_raw_name
+                    effective_prompt = WHISPER_DERJA_SPECIALIST_PROMPT
+                    effective_beam = max(1, int(settings.WHISPER_DERJA_BEAM_SIZE))
+                    effective_lang = "ar"
+                except Exception as exc:
+                    logger.warning(
+                        "Whisper Derja specialist '%s' failed to load (%s); keeping '%s'.",
+                        derja_raw_name,
+                        exc,
+                        active_resolved,
+                    )
+            elif det_lang:
+                effective_lang = det_lang
+                detected_lang_hint = det_lang
+
         transcribe_kwargs: dict[str, Any] = {
-            "initial_prompt": prompt,
+            "initial_prompt": effective_prompt,
             "hotwords": WHISPER_DOMAIN_HOTWORDS,
-            "beam_size": max(1, int(settings.WHISPER_BEAM_SIZE)),
+            "beam_size": effective_beam,
             "without_timestamps": True,
             "vad_filter": bool(settings.WHISPER_VAD_FILTER),
             "condition_on_previous_text": False,
@@ -487,21 +682,28 @@ def _transcribe_with_faster_whisper_sync(
         }
         if transcribe_kwargs["vad_filter"]:
             transcribe_kwargs["vad_parameters"] = {"min_silence_duration_ms": 500}
-        if language:
-            transcribe_kwargs["language"] = language
+        if effective_lang:
+            transcribe_kwargs["language"] = effective_lang
 
-        segments, info = model.transcribe(audio_input, **transcribe_kwargs)
+        segments, info, active_resolved = _run_model_transcribe_with_cpu_fallback(
+            raw_model_name=selected_raw_name,
+            model=active_model,
+            resolved_model=active_resolved,
+            active_device=active_device,
+            audio_input=audio_input,
+            transcribe_kwargs=transcribe_kwargs,
+        )
         parts = [str(getattr(seg, "text", "") or "").strip() for seg in segments]
         transcript = normalize_whisper_domain_acronyms(
             _clean_whisper_hallucinations(" ".join(part for part in parts if part))
         )
 
-        det_lang = getattr(info, "language", None)
+        det_lang_out = getattr(info, "language", None) or detected_lang_hint or effective_lang
         raw_prob = getattr(info, "language_probability", None)
         det_prob = round(float(raw_prob), 4) if raw_prob is not None else None
         raw_dur = getattr(info, "duration", None)
         duration_s = round(float(raw_dur), 2) if raw_dur is not None else None
-        return transcript, det_lang, det_prob, duration_s, resolved_model
+        return transcript, det_lang_out, det_prob, duration_s, active_resolved
     finally:
         if tmp_path and os.path.exists(tmp_path):
             try:
@@ -631,9 +833,9 @@ def get_whisper_health() -> VoiceNoteHealthResponse:
     """Return local/HTTP Whisper STT readiness without loading weights eagerly."""
     provider = settings.WHISPER_PROVIDER.lower().strip()
     engine = (settings.WHISPER_ENGINE or "auto").lower().strip()
-    device = (settings.WHISPER_DEVICE or "cpu").lower().strip()
-    compute_type = (settings.WHISPER_COMPUTE_TYPE or "int8").lower().strip()
+    device, compute_type = _resolve_whisper_device_and_compute()
     resolved_model = _resolve_faster_whisper_model_name(settings.WHISPER_MODEL)
+    derja_model = (settings.WHISPER_DERJA_MODEL or "").strip()
     api_key = settings.effective_whisper_api_key
     fw_installed = (
         WhisperModel is not None or importlib.util.find_spec("faster_whisper") is not None
@@ -642,6 +844,11 @@ def get_whisper_health() -> VoiceNoteHealthResponse:
 
     with _whisper_model_lock:
         model_loaded = (resolved_model, device, compute_type) in _whisper_model_cache
+        derja_loaded = (
+            bool(derja_model)
+            and (_resolve_faster_whisper_model_name(derja_model), device, compute_type)
+            in _whisper_model_cache
+        )
 
     if use_mock:
         return VoiceNoteHealthResponse(
@@ -675,6 +882,7 @@ def get_whisper_health() -> VoiceNoteHealthResponse:
                 model_loaded=False,
                 detail="faster-whisper package is not installed in backend container.",
             )
+        derja_suffix = f" + derja={derja_model}" if derja_model else ""
         return VoiceNoteHealthResponse(
             status="ready",
             provider=provider,
@@ -684,9 +892,10 @@ def get_whisper_health() -> VoiceNoteHealthResponse:
             compute_type=compute_type,
             vad_filter=bool(settings.WHISPER_VAD_FILTER),
             faster_whisper_installed=fw_installed,
-            model_loaded=model_loaded,
+            model_loaded=model_loaded or derja_loaded,
             detail=(
-                f"Embedded local faster-whisper ({resolved_model}, {compute_type}) ready."
+                f"Embedded local faster-whisper ({resolved_model}, {device}/{compute_type}"
+                f"{derja_suffix}) ready."
                 if uses_embedded
                 else (
                     f"Local Whisper ({engine}) -> {settings.effective_whisper_base_url} "

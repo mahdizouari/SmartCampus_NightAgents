@@ -894,5 +894,121 @@ def test_real_voice_recordings_normalization_and_bdr_routing():
     assert c4[0].arguments["limit"] == 25
 
 
+def test_derja_specialist_normalization_dual_routing_and_gpu_fallback(client, monkeypatch):
+    """Verify Tunisian Derja repairs, dual-model auto language routing, and CUDA->CPU fallback."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.services import whisper_service
+
+    normalize = whisper_service.normalize_whisper_domain_acronyms
+    assert (
+        normalize("عسلامة نحب نعرف شنوا إلي إي تي تقدم ك ديفورمسيون")
+        == "عسلامة نحب نعرف شنوا IIT تقدم كـ des formations"
+    )
+    assert (
+        normalize("السلام بالله نحب نعرف les formations دابريا إيط ISB و إي ي ت إي اسب")
+        == "السلام بالله نحب نعرف les formations دابريا IIT ISB و IIT ISB"
+    )
+    mixed_in = (
+        "السلام بالله نحب نعرف les formations qui offre d'après IIT ISB "
+        "et aussi نحب نعرف شنوا الفرق بين بين les deux facultés هذوما نزوص"
+    )
+    mixed_expected = (
+        "السلام بالله نحب نعرف les formations qui offre d'après IIT ISB "
+        "et aussi نحب نعرف شنوا الفرق بين les deux facultés هذوما الزوز"
+    )
+    assert normalize(mixed_in) == mixed_expected
+
+    # 1) Dual-model auto routing: AR/Derja triggers WHISPER_DERJA_MODEL with beam=2
+    whisper_service.reset_faster_whisper_cache()
+    monkeypatch.setattr(settings, "WHISPER_PROVIDER", "local")
+    monkeypatch.setattr(settings, "WHISPER_ENGINE", "faster_whisper")
+    monkeypatch.setattr(settings, "WHISPER_MODEL", "whisper-small")
+    monkeypatch.setattr(
+        settings,
+        "WHISPER_DERJA_MODEL",
+        "TheBiggyBang/whisper-small-tunisian-derja-ct2",
+    )
+    monkeypatch.setattr(settings, "WHISPER_DEVICE", "cpu")
+    monkeypatch.setattr(settings, "WHISPER_BEAM_SIZE", 1)
+    monkeypatch.setattr(settings, "WHISPER_DERJA_BEAM_SIZE", 2)
+    monkeypatch.setattr(settings, "WHISPER_BASE_URL", "")
+
+    primary_model = MagicMock()
+    primary_model.detect_language.return_value = ("ar", 0.84, [("ar", 0.84), ("fr", 0.10)])
+    primary_model.transcribe.return_value = (
+        [SimpleNamespace(text="Bonjour, je veux avoir les frais de l'ISB.")],
+        SimpleNamespace(language="fr", language_probability=0.98, duration=4.0),
+    )
+    derja_model = MagicMock()
+    derja_model.transcribe.return_value = (
+        [SimpleNamespace(text="عسلامة نحب نعرف شنوا إلي إي تي تقدم ك ديفورمسيون")],
+        SimpleNamespace(language="ar", language_probability=0.99, duration=5.0),
+    )
+
+    def _model_factory(name: str, **kwargs):
+        if "tunisian-derja" in name:
+            return derja_model
+        return primary_model
+
+    fake_cls = MagicMock(side_effect=_model_factory)
+    monkeypatch.setattr(whisper_service, "WhisperModel", fake_cls)
+
+    ar_resp = client.post(
+        "/api/v1/voice-notes/transcribe",
+        files={"audio": ("derja.wav", io.BytesIO(b"RIFF fake data"), "audio/wav")},
+        data={"mode": "auto", "campus_scope": "all"},
+    )
+    assert ar_resp.status_code == 200
+    ar_body = ar_resp.json()
+    assert ar_body["model_used"] == "TheBiggyBang/whisper-small-tunisian-derja-ct2"
+    assert ar_body["transcript"] == "عسلامة نحب نعرف شنوا IIT تقدم كـ des formations"
+    assert derja_model.transcribe.call_args.kwargs["language"] == "ar"
+    assert derja_model.transcribe.call_args.kwargs["beam_size"] == 2
+
+    # French clip skips Derja model cleanly and uses primary_model directly with language="fr"
+    derja_model.reset_mock()
+    primary_model.detect_language.return_value = ("fr", 0.98, [("fr", 0.98), ("ar", 0.0)])
+    fr_resp = client.post(
+        "/api/v1/voice-notes/transcribe",
+        files={"audio": ("fr.wav", io.BytesIO(b"RIFF fake fr"), "audio/wav")},
+        data={"mode": "auto", "campus_scope": "all"},
+    )
+    assert fr_resp.status_code == 200
+    assert fr_resp.json()["model_used"] == "small"
+    assert fr_resp.json()["transcript"] == "Bonjour, je veux avoir les frais de l'ISB."
+    derja_model.transcribe.assert_not_called()
+    assert primary_model.transcribe.call_args.kwargs["language"] == "fr"
+
+    # 2) WHISPER_DEVICE=auto resolves CPU when CUDA unavailable, and falls back on CUDA error
+    whisper_service.reset_faster_whisper_cache()
+    monkeypatch.setattr(settings, "WHISPER_DEVICE", "auto")
+    monkeypatch.setattr(settings, "WHISPER_COMPUTE_TYPE", "int8")
+    with patch.object(whisper_service, "_get_cuda_device_count", return_value=0):
+        assert whisper_service._resolve_whisper_device_and_compute() == ("cpu", "int8")
+
+    with patch.object(whisper_service, "_get_cuda_device_count", return_value=1):
+        assert whisper_service._resolve_whisper_device_and_compute() == ("cuda", "int8_float16")
+
+        def _cuda_oom_then_cpu(name: str, **kwargs):
+            if kwargs.get("device") == "cuda":
+                raise RuntimeError("CUDA out of memory")
+            return primary_model
+
+        monkeypatch.setattr(
+            whisper_service,
+            "WhisperModel",
+            MagicMock(side_effect=_cuda_oom_then_cpu),
+        )
+        loaded_model, _, actual_device = whisper_service._get_faster_whisper_model_with_device(
+            "whisper-small"
+        )
+        assert loaded_model is primary_model
+        assert actual_device == "cpu"
+    whisper_service.reset_faster_whisper_cache()
+
+
+
 
 
