@@ -401,7 +401,7 @@ def test_committed_iit_corpus_manifest_and_markdown_files_integrity() -> None:
 def test_seed_db_iit_programs_reference_verified_iit_urls_without_breaking_counts() -> None:
     assert len(SCHOOLS) == 3
     assert len(ROLES) == 5
-    assert len(PROGRAMS) == 16
+    assert len(PROGRAMS) == 36
     assert len(DEMO_ACCOUNTS) == 7
 
     iit_programs = [p for p in PROGRAMS if p["school_code"] == "iit"]
@@ -418,11 +418,19 @@ def test_seed_db_iit_programs_reference_verified_iit_urls_without_breaking_count
     ener_prog = next(p for p in iit_programs if p["code"] == "IIT-ING-ENER")
     assert ener_prog["source_document"] == "TODO(corpus): official_iit_energy_url_pending"
 
-    # ISB and ISA were not scraped; they must honestly retain TODO(corpus) markers
-    non_iit_programs = [p for p in PROGRAMS if p["school_code"] != "iit"]
-    assert len(non_iit_programs) == 7
-    for prog in non_iit_programs:
-        assert prog["source_document"].startswith("TODO(corpus):")
+    # All 24 ISB programs and 2 ISA Architecture cycles carry official scraped URLs;
+    # only unscraped ISA-LIC-DESIGN honestly keeps a TODO(corpus) marker.
+    isb_programs = [p for p in PROGRAMS if p["school_code"] == "isb"]
+    assert len(isb_programs) == 24
+    for prog in isb_programs:
+        assert prog["source_document"].startswith("https://isb.tn/")
+        assert "TODO(corpus)" not in prog["source_document"]
+
+    for code in ("ISA-ARCHI-1", "ISA-ARCHI-2"):
+        isa_prog = next(p for p in PROGRAMS if p["code"] == code)
+        assert isa_prog["source_document"].startswith("https://isa.tn/")
+    isa_design = next(p for p in PROGRAMS if p["code"] == "ISA-LIC-DESIGN")
+    assert isa_design["source_document"].startswith("TODO(corpus):")
 
 
 # ---------------------------------------------------------------------------

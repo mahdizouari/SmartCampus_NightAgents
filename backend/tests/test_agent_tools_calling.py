@@ -1067,7 +1067,7 @@ async def test_select_tools_with_llm_falls_back_on_http_400(monkeypatch: pytest.
     dispatcher = AgentToolDispatcher()
     ctx = ToolExecutionContext(session_id="sess-fb", campus_scope="IIT", db=_FakeAsyncSession())
     with patch.object(httpx.AsyncClient, "post", new=_fail_400):
-        selected = await dispatcher.select_tools_with_llm(
+        selected_bdr = await dispatcher.select_tools_with_llm(
             sub_agent="1.2_Librarian",
             message="Quelle est la différence entre GLID et DSIA à l'IIT ?",
             intent="INQUIRE_PROGRAMS",
@@ -1075,10 +1075,22 @@ async def test_select_tools_with_llm_falls_back_on_http_400(monkeypatch: pytest.
             context=ctx,
         )
 
-    tool_names = [s.tool_name for s in selected]
+    assert "compare_programs_tool" in [s.tool_name for s in selected_bdr]
+
+    monkeypatch.setattr(settings, "AGENT_BDR_FIRST_ROUTING", False)
+    with patch.object(httpx.AsyncClient, "post", new=_fail_400):
+        selected_legacy = await dispatcher.select_tools_with_llm(
+            sub_agent="1.2_Librarian",
+            message="Quelle est la différence entre GLID et DSIA à l'IIT ?",
+            intent="INQUIRE_PROGRAMS",
+            campus_scope="IIT",
+            context=ctx,
+        )
+
+    tool_names = [s.tool_name for s in selected_legacy]
     assert "compare_programs_tool" in tool_names
     assert "rag_hybrid_search_tool" in tool_names
-    assert all(s.selection_source == "deterministic_router" for s in selected)
+    assert all(s.selection_source == "deterministic_router" for s in selected_legacy)
 
 
 @pytest.mark.parametrize(

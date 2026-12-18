@@ -93,15 +93,15 @@ Unlike `VISION` (interactive, conversational, multilingual front-office), **`JAR
 
 ---
 
-## 5. Empirical Live PostgreSQL 16 Audit & Sprint 3 Consolidation Roadmap
+## 5. Live PostgreSQL 16 Consolidation & `BDR` vs `BDV` Verification (`Bonus-S3-2`)
 
-A live SQL inspection against our running Docker PostgreSQL 16 database (`smartcampus_db`, 2026-12-15) highlights both what works today and the exact data consolidation scheduled for **Sprint 3**:
+Following Sprint 3 consolidation (`Issue #159` / `Bonus-S3-2`) against our running Docker PostgreSQL 16 database (`smartcampus_db`):
 
-| Store | Live Observed Counts (`smartcampus_db`) | Current Coverage & Audit Finding | Sprint 3 Action Plan |
-| :--- | :--- | :--- | :--- |
-| **`BDR` PostgreSQL (`core.program*`)** | **`16` active programs** (`9` IIT, `4` ISB, `3` ISA), **`16` `program_fee`** rows, **`25` `program_prerequisite`** rows | IIT core engineering/prepa/licence tracks have full SQL pricing & prerequisites; **ISB (`4`) and ISA (`3`)** still have fewer SQL rows than their scraped web docs (`52` ISB, `25` ISA). | Populate full ISB & ISA official programs, fees, and prerequisites into `BDR` SQL tables (`core.program`, `core.program_fee`, `core.program_prerequisite`) validated by school `Responsable`. |
-| **`BDV` `pgvector` (`core.documents` / `knowledge.chunks`)** | **`125` indexed documents** (`662` chunks): **`8`** strictly regulatory (`1` `reglement`, `7` `admission_rules`), `58` `programme`, `57` `general_brochure`, `2` `fees_schedule` | Previously, `corpus_indexer_service._infer_category_from_filename()` misclassified `*reglement*` filenames as `admission_rules` and `*bourse*` as `fees_schedule`. Fixed in this upgrade. | After completing `BDR` SQL seeding for ISB/ISA, re-index `BDV` strictly with regulatory/policy documents (`reglement`, `admission_rules`, `equivalence_grid`, `faq`) and remove static brochure/price duplicates from vector search. |
-| **Runtime Feature Flags (`config.py`)** | `AGENT_BDR_FIRST_ROUTING=False`, `RAG_REGULATORY_ONLY=False` (safe defaults) | Safe opt-in flags protect 100 % of Sprint 2 regression tests while enabling full M. Taoufik BDR-first / BDV-regulatory mode on demand. | Flip `AGENT_BDR_FIRST_ROUTING=true` and `RAG_REGULATORY_ONLY=true` as production defaults once ISB/ISA `BDR` catalog tables are 100 % populated and verified. |
+| Store | Consolidated Counts (`smartcampus_db`) | Verified Implementation Details |
+| :--- | :--- | :--- |
+| **`BDR` PostgreSQL (`core.program*`)** | **`36` active programs** (`9` IIT, `24` ISB, `3` ISA), **`10` verified `program_fee`** rows (`0` demo placeholders), **`45` `program_prerequisite`** rows | All 24 official ISB Licences/Masters and ISA 2y+4y Architecture cycles are consolidated with verbatim `https://iit.tn/`, `https://isb.tn/`, and `https://isa.tn/` URLs. Official tuition fees (`7002`/`5499`/`5004`/`6003`/`6984 TND` annualised) are seeded only where published; ISB programs without public prices return `fees=[]` with explicit anti-hallucination notices. |
+| **`BDV` `pgvector` (`core.documents` / `knowledge.chunks`)** | **`11` strictly regulatory documents** (`2` `reglement`, `9` `admission_rules` across `iit`, `isb`, `isa`) | `index_corpus.py --regulatory-only --prune-non-regulatory` syncs updated manifest classifications (`ISA-WEB-GUIDE-REGLEMENT-INTERIEUR` -> `reglement`, `IIT-WEB-BOURSE` / `IIT-WEB-PROCEDURE-ET-FRAIS-DINSCRIPTION` -> `admission_rules`), indexes strictly regulatory categories, and prunes non-regulatory brochure/price chunks from vector search. |
+| **Runtime Feature Flags (`config.py` & `.env.example`)** | `AGENT_BDR_FIRST_ROUTING=True`, `RAG_REGULATORY_ONLY=True` (**active by default**) | `VisionSupervisor` routes structured catalog, fee, prerequisite, and comparison requests to **`BDR` SQL tools** first (`1` iteration exit), reserves **`BDV` `pgvector` RAG** for regulatory/policy queries and off-catalog traps, and passes the full CI regression suite. |
 
 ---
 

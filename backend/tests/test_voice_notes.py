@@ -891,7 +891,7 @@ def test_real_voice_recordings_normalization_and_bdr_routing():
     )
     assert c4[0].tool_name == "list_school_programs_tool"
     assert c4[0].arguments["school_code"] is None
-    assert c4[0].arguments["limit"] == 25
+    assert c4[0].arguments["limit"] == 40
 
 
 def test_derja_specialist_normalization_dual_routing_and_gpu_fallback(client, monkeypatch):

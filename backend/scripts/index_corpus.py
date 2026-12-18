@@ -60,6 +60,22 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Force full re-extraction and re-embedding even if SHA-256 is already indexed.",
     )
     parser.add_argument(
+        "--regulatory-only",
+        action="store_true",
+        help=(
+            "Restrict BDV indexing strictly to regulatory/policy documents "
+            "(reglement, admission_rules, equivalence_grid, faq)."
+        ),
+    )
+    parser.add_argument(
+        "--prune-non-regulatory",
+        action="store_true",
+        help=(
+            "Delete vector chunks belonging to non-regulatory documents and archive them "
+            "so structured brochure/price docs live strictly in PostgreSQL BDR."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit full JSON summary to stdout.",
@@ -85,6 +101,8 @@ async def _async_main() -> None:
                 corpus_root=args.corpus_root,
                 schools=args.schools,
                 force_reindex=args.force_reindex,
+                regulatory_only=args.regulatory_only,
+                prune_non_regulatory=args.prune_non_regulatory,
             )
     finally:
         await engine.dispose()
@@ -93,16 +111,21 @@ async def _async_main() -> None:
         print(json.dumps(asdict(summary), indent=2, ensure_ascii=False))
     else:
         logger.info(
-            "Official Corpus Indexing Complete: schools=%s | discovered=%d | new=%d | "
-            "updated=%d | unchanged=%d | indexed=%d | failed=%d | chunks_indexed=%d",
+            "Official Corpus Indexing Complete: schools=%s | regulatory_only=%s | discovered=%d | "
+            "new=%d | updated=%d | meta_updated=%d | unchanged=%d | indexed=%d | failed=%d | "
+            "chunks_indexed=%d | pruned_docs=%d | pruned_chunks=%d",
             summary.schools_scanned,
+            summary.regulatory_only,
             summary.documents_discovered,
             summary.created_new,
             summary.updated_versions,
+            summary.metadata_updated,
             summary.skipped_unchanged,
             summary.documents_indexed,
             summary.documents_failed,
             summary.total_chunks_indexed,
+            summary.pruned_non_regulatory_docs,
+            summary.pruned_non_regulatory_chunks,
         )
 
 

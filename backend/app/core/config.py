@@ -79,7 +79,7 @@ class Settings(BaseSettings):
     LLM_FALLBACK_TO_MOCK: bool = True
     AGENT_LLM_TOOL_CALLING_ENABLED: bool = False  # Opt-in OpenAI-compatible function calling
     AGENT_MAX_TOOL_CALLS_PER_TURN: int = 3
-    AGENT_BDR_FIRST_ROUTING: bool = False  # Query PostgreSQL BDR SQL tools before BDV RAG
+    AGENT_BDR_FIRST_ROUTING: bool = True  # Query PostgreSQL BDR SQL tools before BDV RAG
     AGENT_CONTROL_LOOP_MAX_ITERATIONS: int = 2  # Bounded agent control-loop cap (<4s latency)
 
     # VLM Transcript Extraction Settings (Bonus-1 / SA-42: VISION 1.4 Reader via Ollama)
@@ -110,7 +110,7 @@ class Settings(BaseSettings):
     RAG_DENSE_WEIGHT: float = 0.55
     RAG_LEXICAL_WEIGHT: float = 0.45
     RAG_RRF_K: int = 60
-    RAG_REGULATORY_ONLY: bool = False  # Restrict RAG strictly to policy/regulatory docs
+    RAG_REGULATORY_ONLY: bool = True  # Restrict RAG strictly to policy/regulatory docs
 
     # Speech-to-Text / Whisper Audio Transcription (Bonus-3: Voice Notes)
     WHISPER_PROVIDER: str = "openai_compatible"  # openai_compatible | local | mock
