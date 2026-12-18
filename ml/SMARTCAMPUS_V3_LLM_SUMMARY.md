@@ -31,20 +31,20 @@ Concise technical summary aligned with the LLM training pipeline (`Phase 1 → P
 
 ## 3. Agentic System, Memory & 100% Open-Source Stack
 
-- **VISION Supervisor (LangGraph):** Orchestrates **6 sub-agents** (`backend/app/services/vision_supervisor.py` — `VisionSupervisor`, `StateGraph(VisionAgentState)` & HITL `interrupt`/`Command`; state schemas in `backend/app/schemas/agent.py`; sub-agent prompts/configs in `backend/app/services/subagent_configs.py`; architecture spec in `architecture/agent_orchestration.md`):
-  - `1.1_Listener` (NLU, Arabizi normalization, Whisper STT)
-  - `1.2_Librarian` (Hybrid `pgvector` + BM25 + RRF RAG & CRAG)
+- **VISION Supervisor (LangGraph):** Orchestrates **6 sub-agents** (`backend/app/services/vision_supervisor.py` — `VisionSupervisor`, `StateGraph(VisionAgentState)` & HITL `interrupt`/`Command`; state schemas in `backend/app/schemas/agent.py`; sub-agent prompts/configs in `backend/app/services/subagent_configs.py`; architecture specs in `architecture/agent_orchestration.md` & `architecture/multi_agent_architecture_justification.md`):
+  - `1.1_Listener` (NLU, Arabizi normalization, embedded dual-model `faster-whisper` STT)
+  - `1.2_Librarian` (Bounded Agent Control Loop `max_iterations <= 2`: **`BDR`-first PostgreSQL SQL tools** via `AGENT_BDR_FIRST_ROUTING=True` + **regulatory-only `pgvector` Hybrid RAG & CRAG** via `RAG_REGULATORY_ONLY=True`)
   - `1.3_Gatekeeper` (Profile extraction + deterministic eligibility)
   - `1.4_Reader` (VLM transcript extraction + coherence check)
-  - `1.5_Advisor` (Compatibility scoring + track comparison)
+  - `1.5_Advisor` (Compatibility scoring + track comparison + consolidated BDR catalog)
   - `1.6_Registrar` (Pre-inscription, adaptive QCM, Responsable brief, `Outbox`)
-- **3-Tier Memory:**
+- **3-Tier Memory (`BDR` + `BDV` + Hot):**
   1. **Hot (Redis 7):** Recent dialogue turns & 7-day anonymous `VISITOR` sessions (*Give-or-Keep*).
-  2. **Warm (PostgreSQL 16):** Structured `CandidateProfile` facts, grades, and `<= 300`-token rolling summary.
-  3. **Long-Term Semantic (`pgvector`):** `124` official scraped documents (`iit/`: 42, `isb/`: 52, `isa/`: 24, `nau_common/`: 6) indexed with `bge-m3`.
+  2. **Warm (`BDR` — PostgreSQL 16):** Consolidated catalog (**`36` official active programs**: `9` IIT, `24` ISB, `3` ISA; **`10` verified official fees**, `0` placeholders, `0` invented ISB fees; **`45` prerequisites**) plus `CandidateProfile`, grades, and `<= 300`-token rolling summary.
+  3. **Long-Term Semantic (`BDV` — `pgvector`):** **`11` strictly regulatory/policy documents (`29` chunks: `reglement`, `admission_rules`)** indexed with `bge-m3` (pruned from the `125`-doc raw scraped corpus via `index_corpus.py --force --regulatory-only --prune-non-regulatory`).
 - **100% Self-Hosted Open-Source Models (Zero Consumable APIs):**
-  - LLM: `smartcampus-aya-v3` | RAG Embeddings: `bge-m3` | VLM OCR: `qwen2.5vl:7b` | STT: `faster-whisper` (`large-v3`).
-- **JARVIS & HITL:** `2.1_Scheduler` + `core.outbox` handoff are integrated (`2.2_Messenger` / `2.3_Fixer` workers planned next). Human `NAU Responsable` holds exclusive admission authority (**HITL**).
+  - LLM: `qwen3:8b` (`/no_think`, active `#1`) + `smartcampus-aya-v3` / `SmartCampus-Qwen-V4` (SFT/DPO) | RAG Embeddings: `bge-m3` | VLM OCR: `qwen2.5vl:7b` | STT: embedded `faster-whisper` (`whisper-small` + `TheBiggyBang/whisper-small-tunisian-derja-ct2`).
+- **JARVIS & HITL:** Event-driven async back-office triggered via `core.outbox`: `2.1_Scheduler` (pure deterministic SQL `code`, zero LLM), `2.2_Messenger` (template-bounded `LLM`), and `2.3_Fixer` (waitlist `rules` + summary-only `LLM`). Human `NAU Responsable` holds exclusive admission authority (**HITL**: `ADMITTED`, `WAITLIST`, `REJECTED`).
 
 ### How LangGraph (`VISION`) Works End-to-End (10-Node `StateGraph`)
 ```mermaid
@@ -54,7 +54,7 @@ flowchart TD
     IG -->|Safe| L1[2. 1.1_Listener<br/>Load memory, detect Arabizi/Derja,<br/>extract facts, classify intent]
     L1 --> SR{3. supervisor_router<br/>VISION picks specialist}
     SR -->|Greeting / General| OG
-    SR --> S2[1.2_Librarian<br/>Hybrid RAG + Catalog]
+    SR --> S2[1.2_Librarian<br/>Bounded Control Loop:<br/>BDR SQL -> Regulatory BDV]
     SR --> S3[1.3_Gatekeeper<br/>Eligibility Check]
     SR --> S4[1.4_Reader<br/>VLM Transcript OCR]
     SR --> S5[1.5_Advisor<br/>Compatibility Score]
@@ -66,7 +66,7 @@ flowchart TD
 1. **`input_guardrail`:** Blocks prompt injections or out-of-scope traps before calling any LLM.
 2. **`1.1_Listener`:** Loads Redis hot turns + PostgreSQL profile facts, normalizes Arabizi/Derja, extracts grades/diplomas, and classifies intent.
 3. **`supervisor_router`:** Routes the turn to the **one** specialist sub-agent (`1.2_Librarian` .. `1.6_Registrar`).
-4. **Specialist + `output_guardrail`:** Runs tools (PostgreSQL, `pgvector`, VLM), generates/streams the reply, triggers LangGraph `interrupt()` if auth/human confirmation is required, and enforces HITL safety.
+4. **Specialist + `output_guardrail`:** Runs tools (Bounded Control Loop: **`BDR`** SQL first, **`BDV`** regulatory RAG when needed, VLM OCR), generates/streams the reply, triggers LangGraph `interrupt()` if auth/human confirmation is required, and enforces `SA-97` grounding + HITL safety.
 5. **`persist_memory`:** Saves the new turn and updated profile facts back to Redis and PostgreSQL.
 
 ### Agent Types Used (Hybrid Multi-Agent Graph Taxonomy)
@@ -75,12 +75,12 @@ flowchart TD
 | **Graph / Workflow Agent** | **Core** | 10-node compiled LangGraph `StateGraph(VisionAgentState)` (`vision_supervisor.py`). |
 | **Router Agent** | **Active** | `supervisor_router` routes each turn to the single competent specialist (`1.1`..`1.6`). |
 | **Multi-Agent System** | **Active** | `VISION` (6 front-office specialists) + `JARVIS` (`2.1_Scheduler` via `core.outbox`). |
-| **Tool-Using Agent** | **Active** | Hybrid `pgvector` RAG, PostgreSQL eligibility & scoring tools, `qwen2.5vl:7b` OCR, QCM. |
+| **Tool-Using Agent** | **Active** | `run_bounded_control_loop (max_iterations <= 2)`: `BDR` SQL tools (`get_prix`, `get_formation`, eligibility, scoring, slots) + regulatory `BDV` `pgvector` RAG, `qwen2.5vl:7b` OCR, QCM. |
 | **Human-in-the-Loop (HITL)** | **Active** | LangGraph `interrupt()`/`Command` + exclusive human `NAU Responsable` admission authority. |
-| **Reflection / Evaluator** | **Partial** | `output_guardrail` + CRAG gate verify safety & grounding (self-retry loop planned). |
+| **Reflection / Evaluator** | **Active / Bounded** | Bounded Control Loop (Iteration 1 `BDR` check -> Iteration 2 `BDV` fallback) + `SA-97` `output_guardrail` + CRAG gate. |
 | **ReAct / Planner-Executor** | **Excluded** | Intentionally avoided to keep admissions bounded, deterministic, and hallucination-free. |
 
-> **Files:** [`backend/app/services/vision_supervisor.py`](../backend/app/services/vision_supervisor.py) · [`backend/app/schemas/agent.py`](../backend/app/schemas/agent.py) · [`backend/app/services/subagent_configs.py`](../backend/app/services/subagent_configs.py) · [`backend/app/services/llm_service.py`](../backend/app/services/llm_service.py) · [`backend/app/services/orientation_journey_service.py`](../backend/app/services/orientation_journey_service.py) · [`backend/app/services/redis_service.py`](../backend/app/services/redis_service.py) · [`architecture/agent_orchestration.md`](../architecture/agent_orchestration.md)
+> **Files:** [`backend/app/services/vision_supervisor.py`](../backend/app/services/vision_supervisor.py) · [`backend/app/services/agent_tools_service.py`](../backend/app/services/agent_tools_service.py) · [`backend/app/schemas/agent.py`](../backend/app/schemas/agent.py) · [`backend/app/services/subagent_configs.py`](../backend/app/services/subagent_configs.py) · [`backend/app/services/llm_service.py`](../backend/app/services/llm_service.py) · [`backend/app/services/orientation_journey_service.py`](../backend/app/services/orientation_journey_service.py) · [`backend/app/services/redis_service.py`](../backend/app/services/redis_service.py) · [`architecture/agent_orchestration.md`](../architecture/agent_orchestration.md) · [`architecture/multi_agent_architecture_justification.md`](../architecture/multi_agent_architecture_justification.md)
 
 ---
 
@@ -109,16 +109,17 @@ flowchart TD
    - **BM25 / Sparse FTS (Exact Keyword Search):** Matches exact words, acronyms, and numbers (`GLID`, `ARSI`, `778 DT`, `234 €`) that dense embeddings can blur.
 3. **Hybrid RRF Fusion & CRAG Gate:** Combine **Dense Cosine (`0.55`)** + **BM25 Sparse (`0.45`)** using Reciprocal Rank Fusion ($\text{RRF}(d) = \sum \frac{w_i}{60 + \text{rank}_i(d)}$), then classify top-5 hits (`>= 0.55` `GROUNDED`, `0.25–0.55` `LOW_CONFIDENCE`, `< 0.25` `NO_MATCH`).
 
-### Synthèse Orale (FR) : Embedding, RAG, Chunking & Pourquoi RAG + SQL
+### Synthèse Orale (FR) : Embedding, RAG, Chunking & Architecture `BDR` vs `BDV` (Suivi M. Taoufik)
+- **Architecture Multi-Agent & Boucle de Contrôle Bornée :** **`VISION`** (`StateGraph` borné, 1 seul sous-agent actif par tour pour l'isolation `RBAC` / *Give-or-Keep* / schémas `<= 4` outils pour `qwen3:8b`) orchestre les outils via `run_bounded_control_loop()` (`max_iterations <= 2`, `AGENT_BDR_FIRST_ROUTING=True`), tandis que **`JARVIS`** reste un back-office asynchrone piloté par événements (`core.outbox`, `2.1_Scheduler` 100 % code SQL déterministe). Voir [`architecture/multi_agent_architecture_justification.md`](../architecture/multi_agent_architecture_justification.md).
 - **Type d'Embedding :** **Dense Multilingue (`BAAI/bge-m3`, 1024 dimensions)** — encode le sens des phrases en français, arabe, derja et anglais dans le même espace vectoriel (permettant au cross-lingue *"معاليم الدراسة"* ↔ *"frais de scolarité"* de matcher).
-- **Type de RAG :** **RAG Hybride + CRAG (Corrective RAG)** — combine **Dense Cosinus (55 %)** pour le sens + **Sparse BM25 (45 %)** pour les mots/sigles exacts (`GLID`, `ARSI`, `778 DT`) via **RRF**, avec **pré-filtrage par métadonnées** (`IIT` / `ISB` / `ISA`) et une **porte CRAG** (`>= 0.55` fiable, `0.25–0.55` prudence, `< 0.25` refus d'inventer).
+- **Type de RAG :** **RAG Hybride + CRAG (Corrective RAG)** — combine **Dense Cosinus (55 %)** pour le sens + **Sparse BM25 (45 %)** pour les mots/sigles exacts (`GLID`, `ARSI`, `776 DT`) via **RRF**, strictement filtré aux **documents réglementaires** (`RAG_REGULATORY_ONLY=True` : `reglement`, `admission_rules`, `equivalence_grid`, `faq`) avec une **porte CRAG** (`>= 0.55` fiable, `0.25–0.55` prudence, `< 0.25` refus d'inventer).
 - **Type de Chunking :** **Récursif sensible à la structure + En-têtes contextuels** (`512` tokens, *overlap* `64` tokens / `12,5 %`) — respecte titres, paragraphes, tableaux et règles d'admission, et préfixe chaque chunk par `[École | Document | Section]`.
-- **Pourquoi un RAG en plus de PostgreSQL (BDD relationnelle) ?**
-  | Base Relationnelle (SQL) | RAG (`pgvector` + BM25) |
+- **Séparation stricte `BDR` (PostgreSQL SQL) vs `BDV` (`pgvector` réglementaire) :**
+  | `BDR` — Base Relationnelle (PostgreSQL SQL) | `BDV` — Base Vectorielle (`pgvector` + BM25) |
   | :--- | :--- |
-  | Données **structurées** et transactionnelles : notes, crédits ECTS, créneaux d'entretien, statut dossier, catalogue. | Données **non structurées** : 125 pages/brochures officielles NAU, débouchés, descriptifs de modules, règlements. |
-  | Requêtes exactes (`WHERE school = 'IIT'`, calcul d'éligibilité & score). | Recherche par **sens** sur des questions ouvertes en français, arabe ou arabizi sans ré-entraîner le LLM. |
-  > *« PostgreSQL gère la vérité structurée et transactionnelle, tandis que le RAG (`pgvector`) permet au LLM de comprendre et citer en temps réel les brochures officielles sans halluciner. »*
+  | Données **structurées et vérifiées** (`36` programmes IIT/ISB/ISA, `10` tarifs officiels publiés, `45` prérequis, notes VLM, créneaux d'entretien, statut dossier). | Données **non structurées réglementaires uniquement** (`11` documents officiels / `29` chunks : règlements intérieurs, bourses, procédures d'admission, équivalences, FAQ). |
+  | Interrogée **en priorité** par outils déterministes (`get_prix`, `get_formation`, `evaluate_eligibility_tool`, `list_school_programs_tool`) — `0` tarif ISB inventé. | Réservée aux questions de règlements/procédures et au fallback contrôlé (Iteration 2) après nettoyage des `117` brochures/fiches non réglementaires. |
+  > *« Le `BDR` PostgreSQL porte toute la vérité structurée et tarifaire via des fonctions/outils déterministes (`LLM + Control Loop + Tools`), tandis que la `BDV` `pgvector` est dédiée exclusivement aux textes réglementaires officiels. »*
 
 > **Files:** [`backend/app/services/chunking_service.py`](../backend/app/services/chunking_service.py) · [`backend/app/services/rag_retrieval_service.py`](../backend/app/services/rag_retrieval_service.py) · [`backend/app/services/rag_qa_service.py`](../backend/app/services/rag_qa_service.py) · [`backend/app/services/arabizi_normalizer.py`](../backend/app/services/arabizi_normalizer.py) · [`backend/scripts/scrape_nau_corpus.py`](../backend/scripts/scrape_nau_corpus.py) · [`backend/scripts/index_corpus.py`](../backend/scripts/index_corpus.py)
 
@@ -157,6 +158,7 @@ flowchart TD
 ---
 
 ## 7. Improvements & Engineering Log
-For the complete, chronological log of **Problems → Root Causes → Solutions → Measurable Improvements** (including **Part A**: template hijack removal, `moyenne mte3i 12` regex fix, cross-lingual Arabic/Arabizi RAG expansion; **Part B**: word-by-word SSE token streaming via `POST /api/v1/chat/stream`; and **Planned V4 / Local Ollama latency improvements**), see:
+For the complete, chronological log of **Problems → Root Causes → Solutions → Measurable Improvements** (including **1.1–1.13** V3/V4/SSE/VLM, **1.14** M. Taoufik Multi-Agent & Bounded Control Loop `BDR` vs `BDV` alignment, **1.15** embedded dual-model `faster-whisper` STT & localized Voice UX, and **1.16** full `36`-program NAU BDR consolidation & `11`-doc regulatory BDV pruning for Issue #159), see:
 - [`ml/IMPROVEMENTS_LOG.md`](./IMPROVEMENTS_LOG.md)
+- [`architecture/multi_agent_architecture_justification.md`](../architecture/multi_agent_architecture_justification.md) *(formal M. Taoufik defense, `BDR` vs `BDV` boundary, `JARVIS` audit & Mermaid diagram)*
 - [`ml/HANDOFF_QWEN_V4.md`](./HANDOFF_QWEN_V4.md) *(complete state & next steps for `SmartCampus-Qwen-V4`)*
