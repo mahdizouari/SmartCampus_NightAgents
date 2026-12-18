@@ -433,3 +433,200 @@ def test_corpus_indexer_infers_reglement_and_bourse_categories():
     assert _infer_category_from_filename("guide-reglement-interieur.md") == "reglement"
     assert _infer_category_from_filename("bourses.md") == "admission_rules"
     assert _infer_category_from_filename("procedure-et-frais-dinscription.md") == "fees_schedule"
+
+
+def test_default_bdr_bdv_flags_and_consolidated_isb_aliases():
+    """Bonus-S3-2 (#159): verify production flags default True and all ISB aliases resolve."""
+    from app.services.agent_tools_service import _extract_program_codes_from_text
+
+    assert settings.AGENT_BDR_FIRST_ROUTING is True
+    assert settings.RAG_REGULATORY_ONLY is True
+
+    alias_cases = [
+        ("Quels sont les prérequis du MBA à l'ISB ?", ["ISB-MASTER-MGMT"]),
+        ("Parle-moi du programme LBA", ["ISB-LIC-BUSINESS"]),
+        ("Licence Business Intelligence ISB", ["ISB-LIC-BI"]),
+        ("Master of Science in Finance MSF", ["ISB-MASTER-MSF"]),
+        ("Mastère finance islamique ISB", ["ISB-MASTER-FIN-ISL"]),
+        ("Mastère audit interne ISB", ["ISB-MASTER-AUDIT"]),
+        ("Master marketing digital en anglais MMD-EN", ["ISB-MASTER-MMD-EN"]),
+        ("Mastère marketing agroalimentaire", ["ISB-MASTER-AGRO"]),
+        ("Licence droit des affaires ISB", ["ISB-LIC-DROIT-AFF"]),
+        ("Comparer MSF et Licence Finance", ["ISB-MASTER-MSF", "ISB-LIC-FINANCE"]),
+    ]
+    for query, expected_codes in alias_cases:
+        assert _extract_program_codes_from_text(query, school_code="isb") == expected_codes
+
+
+@pytest.mark.asyncio
+async def test_off_catalog_trap_triggers_bdv_fallback_even_with_program_code(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Off-catalog concept (Mars parking) + GLID must not terminate on Iteration 1 BDR SQL."""
+    monkeypatch.setattr(settings, "AGENT_BDR_FIRST_ROUTING", True)
+    monkeypatch.setattr(settings, "RAG_REGULATORY_ONLY", True)
+
+    dispatcher = AgentToolDispatcher()
+    fake_db = _FakeAsyncSession()
+    ctx = ToolExecutionContext(session_id="sess-mars", campus_scope="IIT", db=fake_db)
+    glid = _make_fake_program("IIT-ING-GLID")
+    prereq = _make_fake_prereq(glid.id)
+    fee = _make_fake_fee(glid.id)
+    empty_rag = HybridSearchResponse(
+        query="Quel est le tarif du parking souterrain sur Mars pour GLID à l'IIT ?",
+        normalized_query="Quel est le tarif du parking souterrain sur Mars pour GLID à l'IIT ?",
+        campus_scope="IIT",
+        crag_status="NO_MATCH",
+        has_grounding=False,
+        top_score=0.0,
+        dense_weight=0.55,
+        lexical_weight=0.45,
+        rrf_k=60,
+        hits=[],
+    )
+
+    with (
+        patch.object(
+            agent_tools_service.catalog_service,
+            "get_program_by_id_or_code",
+            new=AsyncMock(return_value=glid),
+        ),
+        patch.object(
+            agent_tools_service.catalog_service,
+            "get_program_prerequisites",
+            new=AsyncMock(return_value=[prereq]),
+        ),
+        patch.object(
+            agent_tools_service.catalog_service,
+            "get_program_fees",
+            new=AsyncMock(return_value=[fee]),
+        ),
+        patch.object(
+            agent_tools_service.catalog_service,
+            "list_campaigns",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            agent_tools_service.rag_retrieval_service,
+            "search_knowledge_base",
+            new=AsyncMock(return_value=empty_rag),
+        ) as rag_spy,
+    ):
+        res = await dispatcher.run_bounded_control_loop(
+            sub_agent="1.2_Librarian",
+            message="Quel est le tarif du parking souterrain sur Mars pour GLID à l'IIT ?",
+            intent="INQUIRE_PROGRAMS",
+            campus_scope="IIT",
+            context=ctx,
+        )
+
+    assert res.iterations_executed == 2
+    assert res.crag_status == "NO_MATCH"
+    assert rag_spy.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_regulatory_only_corpus_filtering_and_manifest_classification():
+    """Verify official manifests classify ISA reglement & IIT policy docs and filter cleanly."""
+    from pathlib import Path
+
+    from app.services.corpus_indexer_service import discover_corpus_entries
+
+    corpus_root = Path(__file__).resolve().parents[1] / "data" / "corpus"
+    _, all_entries = discover_corpus_entries(corpus_root)
+    by_code = {e["code"]: e for e in all_entries}
+
+    assert by_code["ISA-WEB-GUIDE-REGLEMENT-INTERIEUR"]["doc_type"] == "reglement"
+    assert by_code["IIT-WEB-BOURSE"]["doc_type"] == "admission_rules"
+    assert by_code["IIT-WEB-PROCEDURE-ET-FRAIS-DINSCRIPTION"]["doc_type"] == "admission_rules"
+
+    reg_entries = [e for e in all_entries if e["doc_type"] in REGULATORY_RAG_CATEGORIES]
+    reg_schools = {e["school"] for e in reg_entries}
+    assert reg_schools == {"iit", "isb", "isa"}
+    assert len(reg_entries) == 11
+
+
+def test_multilevel_catalog_query_and_arabic_isa_alias():
+    """Mixed 'licences et masters' keeps degree_level=None; Arabic ISA resolves ISA-ARCHI-1."""
+    from app.services.agent_tools_service import (
+        ProgramSummaryToolItem,
+        _extract_program_codes_from_text,
+        _extract_requested_degree_level,
+        _format_catalog_structured_snippet,
+    )
+
+    mixed_q = "Quelles sont les licences et masters disponibles à l'ISB ?"
+    assert _extract_requested_degree_level(mixed_q) is None
+    assert _extract_requested_degree_level("Quelles sont les licences de l'ISB ?") == "licence"
+    assert (
+        _extract_program_codes_from_text("ما هي رسوم الهندسة المعمارية في ISA؟", school_code="isa")
+        == ["ISA-ARCHI-1"]
+    )
+
+    summary = ProgramSummaryToolItem(
+        code="ISB-MASTER-MGMT",
+        school_code="isb",
+        title="Master of Business Administration (MBA)",
+        degree_level="master",
+        degree_title="MBA",
+        duration_years=2,
+        study_modes=["PRESENTIEL"],
+        source_document="https://isb.tn/program-mba/",
+    )
+    snippet = _format_catalog_structured_snippet(summary, fees=[])
+    assert "Aucun tarif publié" in snippet
+
+
+@pytest.mark.asyncio
+async def test_grouped_catalog_citations_when_more_than_six_mixed_programs():
+    """list_school_programs_tool emits grouped citations by degree_level when total > 6."""
+    fake_programs = [
+        SimpleNamespace(
+            id=uuid4(),
+            code=f"ISB-LIC-{i}",
+            school_code="isb",
+            title=f"Licence ISB {i}",
+            degree_level="licence",
+            degree_title=f"Licence ISB {i}",
+            duration_years=3,
+            study_modes=["PRESENTIEL"],
+            source_document="https://isb.tn/",
+        )
+        for i in range(4)
+    ] + [
+        SimpleNamespace(
+            id=uuid4(),
+            code=f"ISB-MASTER-{i}",
+            school_code="isb",
+            title=f"Master ISB {i}",
+            degree_level="master",
+            degree_title=f"Master ISB {i}",
+            duration_years=2,
+            study_modes=["PRESENTIEL"],
+            source_document="https://isb.tn/",
+        )
+        for i in range(4)
+    ]
+    dispatcher = AgentToolDispatcher()
+    fake_db = _FakeAsyncSession()
+    ctx = ToolExecutionContext(session_id="sess-grouped", campus_scope="ISB", db=fake_db)
+
+    with patch.object(
+        agent_tools_service.catalog_service,
+        "list_programs",
+        new=AsyncMock(return_value=(len(fake_programs), fake_programs)),
+    ):
+        res = await dispatcher.dispatch(
+            "1.2_Librarian",
+            "list_school_programs_tool",
+            {"school_code": "isb", "limit": 30},
+            ctx,
+        )
+
+    assert res.ok is True
+    assert len(res.citations) == 2
+    combined_snippets = " ".join(c.snippet or "" for c in res.citations)
+    assert "ISB-LIC-0" in combined_snippets
+    assert "ISB-MASTER-3" in combined_snippets
+
+

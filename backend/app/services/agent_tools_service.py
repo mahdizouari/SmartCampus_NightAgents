@@ -141,23 +141,176 @@ _PROGRAM_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:isb-lic-business|administration\s+des\s+affaires|licence\s+business|"
-            r"bachelor\s+business)\b|إدارة\s+الأعمال",
+            r"\b(?:isb-lic-business|lba|business\s+administration|"
+            r"administration\s+des\s+affaires|"
+            r"licence\s+(?:in\s+)?business(?!\s+(?:intelligence|economics))|"
+            r"bachelor\s+(?:in\s+)?business(?!\s+(?:intelligence|economics)))\b|"
+            r"إدارة\s+الأعمال",
             re.IGNORECASE,
         ),
         "ISB-LIC-BUSINESS",
     ),
     (
-        re.compile(r"\b(?:isb-lic-finance|finance|comptabilit[ée])\b|مالية|محاسبة", re.IGNORECASE),
+        re.compile(r"\b(?:isb-lic-bi|business\s+intelligence)\b", re.IGNORECASE),
+        "ISB-LIC-BI",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-lic-mgmt|licence\s+(?:nationale\s+)?(?:en\s+)?management)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-LIC-MGMT",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-mpc|mpc|"
+            r"mast[èe]re\s+(?:professionnel\s+)?(?:en\s+)?comptabilit[ée])\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MPC",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-lic-compta|licence\s+(?:nationale\s+)?(?:en\s+)?comptabilit[ée]|"
+            r"(?<!en\s)comptabilit[ée])\b|محاسبة",
+            re.IGNORECASE,
+        ),
+        "ISB-LIC-COMPTA",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-minf|minf|finance\s+d['’]entreprise|"
+            r"ing[ée]nierie\s+financi[èe]re)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MINF",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-msf|msf|msc\s+(?:in\s+)?finance|"
+            r"master\s+(?:of\s+science\s+)?(?:in\s+)?finance)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MSF",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-fin-isl|finance\s+islamique)\b|المالية\s+الإسلامية",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-FIN-ISL",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-lic-finance|licence\s+(?:nationale\s+)?(?:en\s+)?finance|"
+            r"(?<!in\s)(?<!en\s)finance(?!\s+(?:islamique|d['’]entreprise)))\b|"
+            r"مالية(?!\s+إسلامية)",
+            re.IGNORECASE,
+        ),
         "ISB-LIC-FINANCE",
     ),
     (
-        re.compile(r"\b(?:isb-lic-marketing|marketing)\b|تسويق", re.IGNORECASE),
+        re.compile(
+            r"\b(?:isb-lic-transport|transport\s+et\s+logistique)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-LIC-TRANSPORT",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-lic-logistique|logistique\s+et\s+production)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-LIC-LOGISTIQUE",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-mmd-en|mmd[-\s]?en|msc\s+(?:in\s+)?digital\s+marketing|"
+            r"master\s+(?:of\s+science\s+)?(?:in\s+)?digital\s+marketing|"
+            r"marketing\s+digital\s+en\s+anglais)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MMD-EN",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-mmd-fr|mmd(?![-\s]en)|"
+            r"(?:mast[èe]re\s+(?:en\s+)?)?marketing\s+digital(?!\s+en\s+anglais))\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MMD-FR",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-mkt-sante|"
+            r"marketing\s+des\s+produits\s+(?:et\s+services\s+)?de\s+sant[ée])\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MKT-SANTE",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-mkt-dist|"
+            r"marketing\s*:?\s*distribution\s+et\s+relation\s+client)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MKT-DIST",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-agro|agroalimentaires?|marketing\s+agroalimentaire)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-AGRO",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-lic-marketing|licence\s+(?:nationale\s+)?(?:en\s+)?marketing|"
+            r"(?<!in\s)marketing(?!\s+(?:digital|des\s+produits|agroalimentaire|"
+            r":?\s*distribution)))\b|تسويق",
+            re.IGNORECASE,
+        ),
         "ISB-LIC-MARKETING",
     ),
     (
         re.compile(
-            r"\b(?:isb-master-mgmt|master\s+management|management\s+strat[ée]gique)\b|"
+            r"\b(?:isb-lic-rh|ressources\s+humaines|grh)\b|الموارد\s+البشرية",
+            re.IGNORECASE,
+        ),
+        "ISB-LIC-RH",
+    ),
+    (
+        re.compile(r"\b(?:isb-lic-eco|business\s+economics)\b", re.IGNORECASE),
+        "ISB-LIC-ECO",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-mbl|mbl|business\s+law|"
+            r"mast[èe]re\s+(?:professionnel\s+)?(?:co-construit\s+)?(?:en\s+)?"
+            r"droit\s+des\s+affaires)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-MASTER-MBL",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-lic-droit-aff|licence\s+(?:nationale\s+)?(?:en\s+)?droit\s+des\s+affaires|"
+            r"(?<!en\s)droit\s+des\s+affaires)\b",
+            re.IGNORECASE,
+        ),
+        "ISB-LIC-DROIT-AFF",
+    ),
+    (
+        re.compile(r"\b(?:isb-lic-droit-priv|droit\s+priv[ée])\b", re.IGNORECASE),
+        "ISB-LIC-DROIT-PRIV",
+    ),
+    (
+        re.compile(r"\b(?:isb-master-audit|audit\s+interne)\b", re.IGNORECASE),
+        "ISB-MASTER-AUDIT",
+    ),
+    (
+        re.compile(
+            r"\b(?:isb-master-mgmt|mba|master\s+management|management\s+strat[ée]gique)\b|"
             r"(?:ماستر|ماجستير)\s+(?:الإدارة|التسيير|إدارة)",
             re.IGNORECASE,
         ),
@@ -177,7 +330,7 @@ _PROGRAM_ALIAS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:isa-archi-1|architecture)\b|هندسة\s+معمارية|عمارة|أركيتكتور|أرشيتكتور",
+            r"\b(?:isa-archi-1|architecture)\b|(?:ال)?هندسة\s+(?:ال)?معمارية|(?:ال)?عمارة|أركيتكتور|أرشيتكتور",
             re.IGNORECASE,
         ),
         "ISA-ARCHI-1",
@@ -412,21 +565,22 @@ def _extract_program_codes_from_text(
 
 
 def _extract_requested_degree_level(message: str) -> DegreeLevel | None:
-    """Infer an optional catalog degree_level filter for listing queries (e.g. 'les licences')."""
+    """Infer an optional catalog degree_level filter when a single level is requested."""
+    matched: list[DegreeLevel] = []
     if re.search(
         r"\b(?:formations?|fili[èe]res?|programmes?|cycles?)\s+d['’]ing[ée]nieur\w*\b",
         message,
         re.IGNORECASE,
     ):
-        return "cycle_ingenieur"
+        matched.append("cycle_ingenieur")
     if (
         _PLURAL_LICENCES_RE.search(message)
         and not _STUDENT_LICENCE_DECLARATION_RE.search(message)
     ):
-        return "licence"
+        matched.append("licence")
     if re.search(r"\b(?:mast[èe]res?|masters?)\b", message, re.IGNORECASE):
-        return "master"
-    return None
+        matched.append("master")
+    return matched[0] if len(matched) == 1 else None
 
 
 def _build_catalog_source_attribution(
@@ -1375,6 +1529,12 @@ def _format_catalog_structured_snippet(
             for f in fees[:2]
         ]
         parts.append("Tarifs DB: " + " ; ".join(fee_items) + ".")
+    elif fees is not None:
+        parts.append(
+            "Tarifs DB: Aucun tarif publié en base PostgreSQL officielle pour ce programme "
+            "(ne jamais inventer ni estimer de montant en DT/TND/EUR ; inviter le candidat "
+            "à confirmer la grille tarifaire auprès du secrétariat ou du NAU Responsable)."
+        )
     if campaigns:
         camp_items = [
             f"{c.phase_name} ({c.academic_year}"
@@ -1581,13 +1741,42 @@ async def _handle_list_school_programs(
     attribution = _build_catalog_source_attribution(
         [item.school_code for item in items] or ([school_filter] if school_filter else None)
     )
-    citations = [
-        _program_citation(
-            item,
-            _format_catalog_structured_snippet(item),
-        )
-        for item in items[:6]
-    ]
+    if len(items) <= 6:
+        citations = [
+            _program_citation(
+                item,
+                _format_catalog_structured_snippet(item),
+            )
+            for item in items
+        ]
+    else:
+        grouped: dict[tuple[str, str], list[ProgramSummaryToolItem]] = {}
+        for item in items:
+            grouped.setdefault((item.school_code, item.degree_level), []).append(item)
+        citations = []
+        for (sc, lvl), grp in grouped.items():
+            group_attr = _build_catalog_source_attribution([sc])
+            entries = " ; ".join(
+                f"{g.title} [{g.code}] ({g.duration_years} ans)" for g in grp
+            )
+            group_snippet = (
+                f"Catalogue {sc.upper()} — {lvl} ({len(grp)} programmes) : {entries}. "
+                f"Source officielle: {group_attr}."
+            )
+            citations.append(
+                ChatCitation(
+                    id=f"catalog-group-{sc}-{lvl}",
+                    documentTitle=f"Catalogue {sc.upper()} ({lvl}) — {group_attr}",
+                    source_document=group_attr,
+                    school=sc.upper(),
+                    school_code=sc,
+                    program=grp[0].code,
+                    section=lvl,
+                    section_ref=lvl,
+                    snippet=group_snippet[:1500],
+                    chunk_id=f"catalog-group-{sc}-{lvl}",
+                )
+            )
     out = ListSchoolProgramsOutput(
         total=int(total),
         school_filter=school_filter,
@@ -2955,7 +3144,7 @@ class AgentToolDispatcher:
                 and has_live_db
                 and "list_school_programs_tool" in allowed_set
             ):
-                list_args: dict[str, Any] = {"school_code": school_code, "limit": 15}
+                list_args: dict[str, Any] = {"school_code": school_code, "limit": 30}
                 req_degree = _extract_requested_degree_level(message)
                 if req_degree is not None:
                     list_args["degree_level"] = req_degree
@@ -3083,7 +3272,7 @@ class AgentToolDispatcher:
                 and has_live_db
                 and "list_school_programs_tool" in allowed_set
             ):
-                list_args: dict[str, Any] = {"school_code": school_code, "limit": 15}
+                list_args: dict[str, Any] = {"school_code": school_code, "limit": 30}
                 req_degree = _extract_requested_degree_level(message)
                 if req_degree is not None:
                     list_args["degree_level"] = req_degree
@@ -3361,7 +3550,8 @@ class AgentToolDispatcher:
                         if "BDV_RAG" not in sources_used and res.data.get("has_grounding"):
                             sources_used.append("BDV_RAG")
                     elif not is_empty_tool_result_data(res.data):
-                        bdr_grounded = True
+                        if not _OFF_CATALOG_CONCEPT_RE.search(message):
+                            bdr_grounded = True
                         if "BDR_SQL" not in sources_used:
                             sources_used.append("BDR_SQL")
 
@@ -3377,7 +3567,8 @@ class AgentToolDispatcher:
             and sub_agent in rag_tool_entry.spec.allowed_sub_agents
         )
         needs_bdv_fallback = (
-            iterations_executed < resolved_max
+            context.db is not None
+            and iterations_executed < resolved_max
             and not rag_executed
             and rag_allowed
             and (not bdr_grounded or is_regulatory_policy_query(message))

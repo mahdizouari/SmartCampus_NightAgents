@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -31,6 +31,7 @@ from app.models.documents_rag import (
     CorpusDocument,
     CorpusDocumentVersion,
     DocumentSyncJob,
+    KnowledgeChunk,
 )
 from app.models.users import Account, AccountRole, Role
 from app.schemas.knowledge import (
@@ -46,6 +47,7 @@ from app.schemas.knowledge import (
 )
 from app.services import document_sync_service as sync_svc
 from app.services import file_storage_service as storage_svc
+from app.services.rag_retrieval_service import REGULATORY_RAG_CATEGORIES
 
 logger = logging.getLogger(__name__)
 
@@ -72,13 +74,17 @@ class CorpusIndexingSummary:
 
     corpus_root: str
     schools_scanned: list[str] = field(default_factory=list)
+    regulatory_only: bool = False
     documents_discovered: int = 0
     created_new: int = 0
     updated_versions: int = 0
+    metadata_updated: int = 0
     skipped_unchanged: int = 0
     documents_indexed: int = 0
     documents_failed: int = 0
     total_chunks_indexed: int = 0
+    pruned_non_regulatory_docs: int = 0
+    pruned_non_regulatory_chunks: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -363,6 +369,38 @@ async def _register_initial_document(
         raise
 
 
+async def _prune_non_regulatory_bdv_chunks(
+    db: AsyncSession,
+    *,
+    schools: list[str] | None = None,
+) -> tuple[int, int]:
+    """Delete vector chunks for non-regulatory categories and archive those documents."""
+    stmt = select(CorpusDocument).where(
+        CorpusDocument.category.notin_(REGULATORY_RAG_CATEGORIES)
+    )
+    if schools:
+        normalized_schools = [s.strip().lower() for s in schools if s.strip()]
+        if normalized_schools:
+            stmt = stmt.where(CorpusDocument.school.in_(normalized_schools))
+
+    non_reg_docs = list((await db.execute(stmt)).scalars().all())
+    if not non_reg_docs:
+        return 0, 0
+
+    doc_ids = [doc.id for doc in non_reg_docs]
+    del_res = await db.execute(
+        delete(KnowledgeChunk).where(KnowledgeChunk.document_id.in_(doc_ids))
+    )
+    pruned_chunks = int(getattr(del_res, "rowcount", 0) or 0)
+    pruned_docs = 0
+    for doc in non_reg_docs:
+        if doc.status != DocumentStatusEnum.ARCHIVED.value:
+            doc.status = DocumentStatusEnum.ARCHIVED.value
+            pruned_docs += 1
+    await db.commit()
+    return pruned_docs, pruned_chunks
+
+
 async def seed_and_index_official_corpus(
     db: AsyncSession,
     *,
@@ -370,15 +408,33 @@ async def seed_and_index_official_corpus(
     schools: list[str] | None = None,
     actor: CurrentActor | None = None,
     force_reindex: bool = False,
+    regulatory_only: bool = False,
+    prune_non_regulatory: bool = False,
     storage_root: Path | None = None,
 ) -> CorpusIndexingSummary:
-    """Idempotently register and vector-index all official IIT/ISB/ISA corpus documents (SA-57)."""
+    """Idempotently register and vector-index official IIT/ISB/ISA corpus docs (SA-57 / BDV)."""
     schools_scanned, entries = discover_corpus_entries(corpus_root, schools=schools)
+    if regulatory_only:
+        entries = [
+            entry
+            for entry in entries
+            if entry.get("doc_type") in REGULATORY_RAG_CATEGORIES
+        ]
     summary = CorpusIndexingSummary(
         corpus_root=str(corpus_root),
         schools_scanned=schools_scanned,
+        regulatory_only=regulatory_only,
         documents_discovered=len(entries),
     )
+
+    if prune_non_regulatory:
+        pruned_docs, pruned_chunks = await _prune_non_regulatory_bdv_chunks(
+            db,
+            schools=schools_scanned or schools,
+        )
+        summary.pruned_non_regulatory_docs = pruned_docs
+        summary.pruned_non_regulatory_chunks = pruned_chunks
+
     if not entries:
         return summary
 
@@ -416,9 +472,25 @@ async def seed_and_index_official_corpus(
             docs_to_index.append((doc.id, job.id))
             continue
 
-        if existing_doc.status == DocumentStatusEnum.DELETED.value:
+        metadata_changed = False
+        if existing_doc.status != DocumentStatusEnum.PUBLISHED.value:
             existing_doc.status = DocumentStatusEnum.PUBLISHED.value
+            metadata_changed = True
+        if existing_doc.category != entry["doc_type"]:
+            existing_doc.category = entry["doc_type"]
+            metadata_changed = True
+        if existing_doc.title != entry["title"]:
+            existing_doc.title = entry["title"]
+            metadata_changed = True
+        if existing_doc.description != entry["description"]:
+            existing_doc.description = entry["description"]
+            metadata_changed = True
+        if target_prog_id is not None and existing_doc.target_program_id != target_prog_id:
+            existing_doc.target_program_id = target_prog_id
+            metadata_changed = True
+        if metadata_changed:
             await db.commit()
+            summary.metadata_updated += 1
 
         try:
             ver_resp = await sync_svc.create_document_version(

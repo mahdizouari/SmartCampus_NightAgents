@@ -1376,6 +1376,13 @@ class VisionSupervisor:
                         "used_fallback": True,
                     }
         elif (
+            not rag_tool_ran
+            and base_chunks
+            and "BDR_SQL" in ((rag_tool_meta or {}).get("data_sources_used") or [])
+        ):
+            rag_crag_status = "GROUNDED"
+            rag_has_grounding = True
+        elif (
             not base_chunks
             and db_session is not None
             and not state.get("needs_reformulation")

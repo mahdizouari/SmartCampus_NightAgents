@@ -219,7 +219,14 @@ async def test_supervisor_indecisive_orientation_uses_advisor_not_no_match_refus
 ) -> None:
     captured_scopes: list[str] = []
 
-    async def _fake_rag(_db: Any, *, query: str, campus_scope: str, top_k: int = 5) -> Any:
+    async def _fake_rag(
+        _db: Any,
+        *,
+        query: str,
+        campus_scope: str,
+        top_k: int = 5,
+        **_kwargs: Any,
+    ) -> Any:
         captured_scopes.append(campus_scope)
         return HybridSearchResponse(
             query=query,

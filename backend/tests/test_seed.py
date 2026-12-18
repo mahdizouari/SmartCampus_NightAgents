@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.core.config import settings
 from scripts.seed_db import (
     DEMO_ACCOUNTS,
+    OFFICIAL_PROGRAM_FEES,
+    PROGRAM_PREREQUISITES,
     PROGRAMS,
     ROLES,
     SCHOOLS,
@@ -38,10 +40,13 @@ def test_seed_catalog_definitions():
     role_codes = {r["code"] for r in ROLES}
     assert role_codes == {"admin", "responsable", "rh", "direction", "student"}
 
-    # 16 programs with valid levels and duration
-    assert len(PROGRAMS) == 16
+    # 36 official consolidated programs (9 IIT + 24 ISB + 3 ISA)
+    assert len(PROGRAMS) == 36
     valid_levels = {"licence", "prepa", "cycle_ingenieur", "master"}
     program_codes = {p["code"] for p in PROGRAMS}
+    assert sum(1 for p in PROGRAMS if p["school_code"] == "iit") == 9
+    assert sum(1 for p in PROGRAMS if p["school_code"] == "isb") == 24
+    assert sum(1 for p in PROGRAMS if p["school_code"] == "isa") == 3
 
     # Verify IIT engineering specialties
     assert "IIT-ING-GLID" in program_codes
@@ -52,9 +57,17 @@ def test_seed_catalog_definitions():
     assert "IIT-ING-ENER" in program_codes
     assert "IIT-ING-CIVIL" in program_codes
 
-    # Verify ISA architecture programs
-    assert "ISA-ARCHI-1" in program_codes
-    assert "ISA-ARCHI-2" in program_codes
+    # Verify ISB consolidated Licences & Masters
+    assert "ISB-LIC-BI" in program_codes
+    assert "ISB-LIC-DROIT-AFF" in program_codes
+    assert "ISB-MASTER-MSF" in program_codes
+    assert "ISB-MASTER-FIN-ISL" in program_codes
+
+    # Verify ISA architecture programs & verified 2y + 4y = 6y cursus duration
+    isa_1 = next(p for p in PROGRAMS if p["code"] == "ISA-ARCHI-1")
+    isa_2 = next(p for p in PROGRAMS if p["code"] == "ISA-ARCHI-2")
+    assert isa_1["duration_years"] == 2
+    assert isa_2["duration_years"] == 4
 
     for p in PROGRAMS:
         assert p["school_code"] in school_codes
@@ -72,9 +85,21 @@ def test_seed_catalog_definitions():
 
 
 def test_seed_prerequisites_and_fees_offline_validation():
-    """Verify that fees and prerequisite rules map cleanly to declared programs."""
+    """Verify official fees and prerequisite rules map cleanly without invented amounts."""
     program_codes = {p["code"] for p in PROGRAMS}
-    assert len(program_codes) == 16
+    assert len(program_codes) == 36
+
+    # Only verified verbatim official fees (8 IIT + 2 ISA Architecture = 10; 0 invented ISB fees)
+    assert len(OFFICIAL_PROGRAM_FEES) == 10
+    for fee in OFFICIAL_PROGRAM_FEES:
+        assert fee["program_code"] in program_codes
+        assert str(fee["source_document"]).startswith("https://iit.tn/")
+        assert "TODO(corpus)" not in str(fee["source_document"])
+        assert float(fee["tuition_amount"]) > 0
+
+    # Prerequisites cover every declared program
+    prereq_codes = {row[0] for row in PROGRAM_PREREQUISITES}
+    assert prereq_codes == program_codes
 
     # Verify every school has at least one active program
     schools_with_programs = {p["school_code"] for p in PROGRAMS}
@@ -105,7 +130,7 @@ async def test_seed_execution_and_idempotency():
         await seed_schools(session)
         await seed_roles(session)
         prog_ids = await seed_programs(session)
-        assert len(prog_ids) == 16
+        assert len(prog_ids) == 36
 
         await seed_program_fees(session, prog_ids)
         await seed_program_prerequisites(session, prog_ids)
@@ -126,7 +151,7 @@ async def test_seed_execution_and_idempotency():
 
         res_programs = await session.execute(text("SELECT count(*) FROM core.program"))
         count_programs_1 = res_programs.scalar()
-        assert count_programs_1 == 16
+        assert count_programs_1 == 36
 
         res_accounts = await session.execute(text("SELECT count(*) FROM core.accounts"))
         count_accounts_1 = res_accounts.scalar()

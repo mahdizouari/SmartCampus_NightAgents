@@ -248,62 +248,344 @@ PROGRAMS = [
         ),
         "source_document": "https://iit.tn/genie-logiciel-systemes-intelligents/",
     },
-    # ── ISB : Management, Finance & Marketing ────────────────────────────────
+    # ── ISB : Licences Nationales, LBA & Business Intelligence (24 programmes officiels) ──
     {
         "code": "ISB-LIC-BUSINESS",
         "school_code": "isb",
-        "title": "Licence Administration des Affaires",
+        "title": "Licence in Business Administration (LBA)",
         "degree_level": "licence",
-        "degree_title": "Bachelor en Administration des Affaires",
+        "degree_title": "Licence in Business Administration (LBA — Anglais)",
         "duration_years": 3,
         "study_modes": ["PRESENTIEL"],
         "description": (
-            "Management international, entrepreneuriat, stratégie commerciale "
-            "et leadership d'entreprise dispensés en français et anglais."
+            "Licence en Administration des Affaires dispensée en anglais (180 crédits) "
+            "couvrant comptabilité, finance, marketing, systèmes d'information, gestion "
+            "des risques, entrepreneuriat et e-business."
         ),
-        "source_document": "TODO(corpus): ISB_catalogue_2026.pdf",
+        "source_document": "https://isb.tn/program-lba/",
+    },
+    {
+        "code": "ISB-LIC-BI",
+        "school_code": "isb",
+        "title": "Licence en Business Intelligence",
+        "degree_level": "licence",
+        "degree_title": "Licence en Business Intelligence (Bilingue)",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Licence bilingue formant des spécialistes capables d'exploiter les données "
+            "décisionnelles, les systèmes d'information de gestion et l'analyse business."
+        ),
+        "source_document": "https://isb.tn/business-intelligence/",
+    },
+    {
+        "code": "ISB-LIC-MGMT",
+        "school_code": "isb",
+        "title": "Licence Nationale en Management",
+        "degree_level": "licence",
+        "degree_title": "Licence Nationale en Gestion — Management",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation spécialisée en management conciliant fondements théoriques et "
+            "études de cas réelles, simulation d'entreprise, stage et projet de fin d'études."
+        ),
+        "source_document": "https://isb.tn/management/",
+    },
+    {
+        "code": "ISB-LIC-COMPTA",
+        "school_code": "isb",
+        "title": "Licence Nationale en Comptabilité",
+        "degree_level": "licence",
+        "degree_title": "Licence Nationale en Gestion — Comptabilité",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Expertise en matière comptable, juridique, fiscale et financière pour la "
+            "tenue, l'analyse et le contrôle des comptes des entreprises."
+        ),
+        "source_document": "https://isb.tn/comptabilite/",
     },
     {
         "code": "ISB-LIC-FINANCE",
         "school_code": "isb",
-        "title": "Licence Finance & Comptabilité",
+        "title": "Licence Nationale en Finance",
         "degree_level": "licence",
-        "degree_title": "Bachelor en Finance et Comptabilité",
+        "degree_title": "Licence Nationale en Gestion — Finance",
         "duration_years": 3,
         "study_modes": ["PRESENTIEL"],
         "description": (
-            "Analyse financière, finance d'entreprise, comptabilité générale, "
-            "fiscalité, marchés boursiers et audit comptable."
+            "Formation de cadres spécialisés en finance de marché, finance internationale, "
+            "gestion des risques et évaluation de projets d'investissement."
         ),
-        "source_document": "TODO(corpus): ISB_catalogue_2026.pdf",
+        "source_document": "https://isb.tn/finance/",
+    },
+    {
+        "code": "ISB-LIC-LOGISTIQUE",
+        "school_code": "isb",
+        "title": "Licence Nationale en Logistique et Production",
+        "degree_level": "licence",
+        "degree_title": "Licence Nationale en Gestion — Logistique et Production",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Maîtrise de la chaîne logistique, de l'ordonnancement, de l'approvisionnement "
+            "et de la gestion de production en entreprise."
+        ),
+        "source_document": "https://isb.tn/logistique-et-production/",
     },
     {
         "code": "ISB-LIC-MARKETING",
         "school_code": "isb",
-        "title": "Licence Marketing & Communication Digitale",
+        "title": "Licence Nationale en Marketing",
         "degree_level": "licence",
-        "degree_title": "Bachelor en Marketing Digital",
+        "degree_title": "Licence Nationale en Gestion — Marketing",
         "duration_years": 3,
         "study_modes": ["PRESENTIEL"],
         "description": (
-            "Stratégie digitale, brand content, communication multicanale, "
-            "SEO/SEM, réseaux sociaux et data analytics pour le commerce."
+            "Préparation aux fonctions de cadre en marketing opérationnel, stratégie "
+            "commerciale, étude de marché et communication d'entreprise."
         ),
-        "source_document": "TODO(corpus): ISB_catalogue_2026.pdf",
+        "source_document": "https://isb.tn/marketing/",
     },
+    {
+        "code": "ISB-LIC-RH",
+        "school_code": "isb",
+        "title": "Licence en Gestion des Ressources Humaines",
+        "degree_level": "licence",
+        "degree_title": "Licence Nationale en Gestion des Ressources Humaines (GRH)",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Connaissances théoriques et pratiques en recrutement, gestion des compétences, "
+            "droit social et pilotage des ressources humaines."
+        ),
+        "source_document": "https://isb.tn/ressources-humaines/",
+    },
+    {
+        "code": "ISB-LIC-ECO",
+        "school_code": "isb",
+        "title": "Licence Nationale en Business Economics",
+        "degree_level": "licence",
+        "degree_title": "Licence en Sciences Économiques — Business Economics",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation d'économistes d'entreprise et analystes économiques dotés de "
+            "compétences quantitatives, techniques et décisionnelles."
+        ),
+        "source_document": "https://isb.tn/business-economics-2/",
+    },
+    {
+        "code": "ISB-LIC-TRANSPORT",
+        "school_code": "isb",
+        "title": "Licence Nationale en Transport et Logistique",
+        "degree_level": "licence",
+        "degree_title": "Licence en Sciences Économiques — Transport et Logistique",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation spécialisée en économie du transport, gestion des flux logistiques "
+            "internationaux et organisation des chaînes d'approvisionnement."
+        ),
+        "source_document": "https://isb.tn/transport-et-logistique/",
+    },
+    {
+        "code": "ISB-LIC-DROIT-AFF",
+        "school_code": "isb",
+        "title": "Licence Nationale en Droit des Affaires",
+        "degree_level": "licence",
+        "degree_title": "Licence Nationale en Droit — Droit des Affaires",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Maîtrise des principes fondamentaux du droit, droit commercial, droit des "
+            "sociétés et environnement juridique des affaires."
+        ),
+        "source_document": "https://isb.tn/droit-des-affaires-2/",
+    },
+    {
+        "code": "ISB-LIC-DROIT-PRIV",
+        "school_code": "isb",
+        "title": "Licence Nationale en Droit Privé",
+        "degree_level": "licence",
+        "degree_title": "Licence Nationale en Droit Privé",
+        "duration_years": 3,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation juridique approfondie en droit civil, droit des obligations, "
+            "procédure civile et droit privé national et comparé."
+        ),
+        "source_document": "https://isb.tn/droit-prive-2/",
+    },
+    # ── ISB : Mastères Professionnels, MSc & MBA ─────────────────────────────
     {
         "code": "ISB-MASTER-MGMT",
         "school_code": "isb",
-        "title": "Master Management Stratégique & International",
+        "title": "Master of Business Administration (MBA)",
         "degree_level": "master",
-        "degree_title": "Master en Management Stratégique",
+        "degree_title": "Master of Business Administration (MBA — Anglais)",
         "duration_years": 2,
         "study_modes": ["PRESENTIEL"],
         "description": (
-            "Direction d'entreprises, pilotage de la transformation numérique, "
-            "négociation internationale et management des organisations."
+            "Programme MBA en anglais à l'ISB Sfax axé sur la direction d'entreprise, "
+            "la stratégie internationale, le leadership et le pilotage managérial."
         ),
-        "source_document": "TODO(corpus): ISB_catalogue_2026.pdf",
+        "source_document": "https://isb.tn/program-mba/",
+    },
+    {
+        "code": "ISB-MASTER-MMD-FR",
+        "school_code": "isb",
+        "title": "Mastère en Marketing Digital (FR)",
+        "degree_level": "master",
+        "degree_title": "Mastère Professionnel en Marketing Digital (Français)",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation (120 crédits, en français) aux stratégies digitales, acquisition, "
+            "data marketing et pilotage de campagnes numériques avec des praticiens."
+        ),
+        "source_document": "https://isb.tn/mmd/",
+    },
+    {
+        "code": "ISB-MASTER-MMD-EN",
+        "school_code": "isb",
+        "title": "Master of Science (MSc) in Digital Marketing (ENG)",
+        "degree_level": "master",
+        "degree_title": "Master in Digital Marketing (Anglais)",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Programme enseigné en anglais consacré au marketing digital avancé, "
+            "e-commerce, analytique client et stratégie de marque internationale."
+        ),
+        "source_document": "https://isb.tn/mmd-en/",
+    },
+    {
+        "code": "ISB-MASTER-MPC",
+        "school_code": "isb",
+        "title": "Mastère Professionnel en Comptabilité",
+        "degree_level": "master",
+        "degree_title": "Mastère Professionnel en Comptabilité (MPC)",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Mastère (en français) préparant aux fonctions d'expert-comptable, "
+            "commissaire aux comptes et direction financière et fiscale."
+        ),
+        "source_document": "https://isb.tn/program-mpc/",
+    },
+    {
+        "code": "ISB-MASTER-MINF",
+        "school_code": "isb",
+        "title": "Mastère Finance d'Entreprise & Ingénierie Financière",
+        "degree_level": "master",
+        "degree_title": "Mastère Professionnel en Finance d'Entreprise & Ingénierie Financière",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation (en français, option finance digitale) aux montages financiers, "
+            "évaluation d'entreprises, gestion de trésorerie et ingénierie financière."
+        ),
+        "source_document": "https://isb.tn/program-minf/",
+    },
+    {
+        "code": "ISB-MASTER-MSF",
+        "school_code": "isb",
+        "title": "Master of Science (MSc) in Finance (ENG)",
+        "degree_level": "master",
+        "degree_title": "Master of Science in Finance (Anglais)",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Master enseigné en anglais couvrant les marchés financiers internationaux, "
+            "la gestion de portefeuille, la finance quantitative et le risque."
+        ),
+        "source_document": "https://isb.tn/program-msf/",
+    },
+    {
+        "code": "ISB-MASTER-MBL",
+        "school_code": "isb",
+        "title": "Master in Business Law (ENG)",
+        "degree_level": "master",
+        "degree_title": "Mastère Professionnel Co-construit en Droit des Affaires (Anglais)",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Programme co-construit de 120 crédits en anglais en droit international "
+            "des affaires, contrats commerciaux et gouvernance d'entreprise."
+        ),
+        "source_document": "https://isb.tn/master-in-business-law-english/",
+    },
+    {
+        "code": "ISB-MASTER-MKT-SANTE",
+        "school_code": "isb",
+        "title": "Mastère Marketing des Produits et Services de Santé",
+        "degree_level": "master",
+        "degree_title": "Mastère Professionnel Marketing des Produits et Services de Santé",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation spécialisée en management des services de santé, marketing "
+            "pharmaceutique, réglementation médicale et stratégie commerciale santé."
+        ),
+        "source_document": "https://isb.tn/comptabilite-2/",
+    },
+    {
+        "code": "ISB-MASTER-MKT-DIST",
+        "school_code": "isb",
+        "title": "Mastère Marketing : Distribution et Relation Client",
+        "degree_level": "master",
+        "degree_title": "Mastère Professionnel Marketing, Distribution et Relation Client",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Pilotage des réseaux de distribution, gestion de la relation client (CRM), "
+            "outils digitaux commerciaux et expérience client multicanale."
+        ),
+        "source_document": "https://isb.tn/marketing-distribution-et-relation-client/",
+    },
+    {
+        "code": "ISB-MASTER-AGRO",
+        "school_code": "isb",
+        "title": "Mastère Management & Marketing des Produits Agroalimentaires",
+        "degree_level": "master",
+        "degree_title": "Mastère Co-construit Management & Marketing Agroalimentaire",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation co-construite dédiée au marketing agroalimentaire, export, "
+            "transformation, digitalisation, big data analysis, CRM et ERP."
+        ),
+        "source_document": "https://isb.tn/management-et-marketing-des-produits-agroalimentaires/",
+    },
+    {
+        "code": "ISB-MASTER-AUDIT",
+        "school_code": "isb",
+        "title": "Mastère Professionnel en Audit Interne",
+        "degree_level": "master",
+        "degree_title": "Mastère Professionnel en Audit Interne",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Formation spécialisée en contrôle interne, audit organisationnel et financier, "
+            "management des risques et gouvernance des entreprises."
+        ),
+        "source_document": "https://isb.tn/audit-interne/",
+    },
+    {
+        "code": "ISB-MASTER-FIN-ISL",
+        "school_code": "isb",
+        "title": "Mastère Professionnel en Finance Islamique",
+        "degree_level": "master",
+        "degree_title": "Mastère Professionnel en Finance Islamique",
+        "duration_years": 2,
+        "study_modes": ["PRESENTIEL"],
+        "description": (
+            "Maîtrise des principes, instruments et techniques bancaires et financières "
+            "conformes à la finance islamique, au microcrédit et aux marchés islamiques."
+        ),
+        "source_document": "https://isb.tn/finance-islamique/",
     },
     # ── ISA : Institut Supérieur d'Architecture ──────────────────────────────
     {
@@ -311,28 +593,30 @@ PROGRAMS = [
         "school_code": "isa",
         "title": "Diplôme du Premier Cycle d'Études en Architecture",
         "degree_level": "licence",
-        "degree_title": "Diplôme du Premier Cycle en Architecture",
-        "duration_years": 3,
+        "degree_title": "Premier Cycle d'Études en Architecture (2 ans / 6 ans DNA)",
+        "duration_years": 2,
         "study_modes": ["PRESENTIEL"],
         "description": (
-            "Cycle initial d'études en architecture : initiation au projet architectural, "
-            "théorie de l'espace, dessin technique, géométrie et histoire de l'architecture."
+            "Deux premières années du cursus d'architecture (6 ans au total : "
+            "2 ans 1er cycle + 4 ans 2ème cycle) dispensées principalement en français : "
+            "ateliers pratiques, cours intégrés, workshops et stages."
         ),
-        "source_document": "TODO(corpus): ISA_catalogue_architecture_2026.pdf",
+        "source_document": "https://isa.tn/formation-en-architecture-en-tunisie-cursus-diplome-isa-sfax/",
     },
     {
         "code": "ISA-ARCHI-2",
         "school_code": "isa",
         "title": "Deuxième Cycle — Diplôme National d'Architecte",
         "degree_level": "master",
-        "degree_title": "Diplôme National d'Architecte (DNA)",
-        "duration_years": 2,
+        "degree_title": "Diplôme National d'Architecte (DNA — 4 ans 2ème cycle)",
+        "duration_years": 4,
         "study_modes": ["PRESENTIEL"],
         "description": (
-            "Cycle supérieur menant au titre officiel d'architecte : urbanisme, "
-            "conception bioclimatique, sauvegarde du patrimoine et projet de fin d'études."
+            "Quatre années de deuxième cycle couronnées par le Diplôme National "
+            "d'Architecte (cursus total de 6 ans) : urbanisme, ateliers de projet, "
+            "séminaires, voyages d'étude et projet de fin d'études."
         ),
-        "source_document": "TODO(corpus): ISA_catalogue_architecture_2026.pdf",
+        "source_document": "https://isa.tn/formation-en-architecture-en-tunisie-cursus-diplome-isa-sfax/",
     },
     {
         "code": "ISA-LIC-DESIGN",
@@ -503,29 +787,490 @@ async def seed_programs(session: AsyncSession) -> dict[str, str]:
     return program_ids
 
 
+# Grilles tarifaires officielles vérifiées verbatim dans backend/data/corpus/
+# (Aucun tarif inventé pour les programmes sans grille publiée dans le corpus officiel.)
+OFFICIAL_PROGRAM_FEES: tuple[dict[str, object], ...] = (
+    {
+        "program_code": "IIT-ING-GLID",
+        "tuition_amount": 7002.00,
+        "payment_schedule": (
+            "Frais national : 778 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 234 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/filieres-ingenieur/genie-informatique-2/",
+    },
+    {
+        "program_code": "IIT-ING-ARSI",
+        "tuition_amount": 7002.00,
+        "payment_schedule": (
+            "Frais national : 778 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 234 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/filieres-ingenieur/genie-informatique-2/",
+    },
+    {
+        "program_code": "IIT-ING-DSIA",
+        "tuition_amount": 7002.00,
+        "payment_schedule": (
+            "Frais national : 778 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 234 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/filieres-ingenieur/genie-informatique-2/",
+    },
+    {
+        "program_code": "IIT-ING-MECA",
+        "tuition_amount": 5499.00,
+        "payment_schedule": (
+            "Frais national : 611 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 234 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/filieres-ingenieur/genie-mecanique-2/",
+    },
+    {
+        "program_code": "IIT-ING-INDUS",
+        "tuition_amount": 5499.00,
+        "payment_schedule": (
+            "Frais national : 611 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 234 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/filieres-ingenieur/genie-industriel-2/",
+    },
+    {
+        "program_code": "IIT-ING-CIVIL",
+        "tuition_amount": 5004.00,
+        "payment_schedule": (
+            "Frais national : 556 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 234 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/filieres-ingenieur/genie-civil/",
+    },
+    {
+        "program_code": "IIT-PREPA",
+        "tuition_amount": 5004.00,
+        "payment_schedule": (
+            "Frais national : 556 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 234 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/prepa/",
+    },
+    {
+        "program_code": "IIT-LIC-INFO",
+        "tuition_amount": 6003.00,
+        "payment_schedule": (
+            "Frais national : 667 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 189 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/genie-logiciel-systemes-intelligents/",
+    },
+    {
+        "program_code": "ISA-ARCHI-1",
+        "tuition_amount": 6984.00,
+        "payment_schedule": (
+            "Frais national : 776 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 278 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/architecture-2/",
+    },
+    {
+        "program_code": "ISA-ARCHI-2",
+        "tuition_amount": 6984.00,
+        "payment_schedule": (
+            "Frais national : 776 DT / 9 mois (1ère année) + 800 DT droit d'inscription ; "
+            "International : 278 € / 9 mois + 800 € ; majoration +5 %/an à partir de la 2e année."
+        ),
+        "source_document": "https://iit.tn/architecture-2/",
+    },
+)
+
+
+PROGRAM_PREREQUISITES: tuple[tuple[str, str, str, float | None, str, str], ...] = (
+    # IIT Génie Info (GLID, ARSI, DSIA)
+    (
+        "IIT-ING-GLID",
+        "bac",
+        "Baccalauréat Mathématiques / Sciences / Info",
+        12.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-GLID",
+        "prepa",
+        "Concours National aux Écoles d'Ingénieurs",
+        10.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-GLID",
+        "passerelle",
+        "Licence Informatique ou équivalent (Bac+3)",
+        12.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-ARSI",
+        "bac",
+        "Baccalauréat Mathématiques / Sciences / Technique",
+        11.50,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-ARSI",
+        "prepa",
+        "Prépa Intégrée ou Concours National",
+        10.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-DSIA",
+        "bac",
+        "Baccalauréat Mathématiques ou Sciences",
+        12.50,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-DSIA",
+        "prepa",
+        "Concours National aux Écoles d'Ingénieurs",
+        10.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-DSIA",
+        "passerelle",
+        "Licence Data / Info / Mathématiques appliquées",
+        12.50,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    # IIT Autres Génies (Mécanique, Industriel, Énergétique, Civil)
+    (
+        "IIT-ING-MECA",
+        "bac",
+        "Baccalauréat Technique, Maths ou Sciences",
+        11.50,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-MECA",
+        "prepa",
+        "Prépa MP / PC / PT ou Concours National",
+        10.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-INDUS",
+        "bac",
+        "Baccalauréat Scientifique ou Technique",
+        11.50,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-INDUS",
+        "prepa",
+        "Prépa Scientifique ou Concours National",
+        10.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-ENER",
+        "bac",
+        "Baccalauréat Sciences, Maths ou Technique",
+        11.50,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-CIVIL",
+        "bac",
+        "Baccalauréat Sciences, Maths ou Technique",
+        12.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    (
+        "IIT-ING-CIVIL",
+        "prepa",
+        "Prépa MP / PC / PT ou Concours National",
+        10.00,
+        "",
+        "https://iit.tn/test/procedure-et-frais-dinscription/",
+    ),
+    # IIT Prépa & Licence
+    (
+        "IIT-PREPA",
+        "bac",
+        "Baccalauréat Sciences, Maths ou Technique",
+        12.50,
+        "",
+        "https://iit.tn/prepa/",
+    ),
+    (
+        "IIT-LIC-INFO",
+        "bac",
+        "Baccalauréat toutes filières scientifiques",
+        10.00,
+        "",
+        "https://iit.tn/genie-logiciel-systemes-intelligents/",
+    ),
+    # ISB Business, Gestion, Économie & Droit (sources officielles https://isb.tn/)
+    (
+        "ISB-LIC-BUSINESS",
+        "bac",
+        "Baccalauréat Économie / Gestion ou Général",
+        11.00,
+        "Prérequis officiel : Bac (enseignement en anglais, 180 crédits).",
+        "https://isb.tn/program-lba/",
+    ),
+    (
+        "ISB-LIC-BI",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Prérequis officiel : Bac (programme bilingue Business Intelligence).",
+        "https://isb.tn/business-intelligence/",
+    ),
+    (
+        "ISB-LIC-MGMT",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Licence Nationale en Gestion — Management.",
+        "https://isb.tn/management/",
+    ),
+    (
+        "ISB-LIC-COMPTA",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Licence Nationale en Comptabilité.",
+        "https://isb.tn/comptabilite/",
+    ),
+    (
+        "ISB-LIC-FINANCE",
+        "bac",
+        "Baccalauréat Économie / Gestion ou Maths",
+        11.50,
+        "Licence Nationale en Finance.",
+        "https://isb.tn/finance/",
+    ),
+    (
+        "ISB-LIC-LOGISTIQUE",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Licence Nationale en Logistique et Production.",
+        "https://isb.tn/logistique-et-production/",
+    ),
+    (
+        "ISB-LIC-MARKETING",
+        "bac",
+        "Baccalauréat toutes filières",
+        10.00,
+        "Licence Nationale en Marketing.",
+        "https://isb.tn/marketing/",
+    ),
+    (
+        "ISB-LIC-RH",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Licence Nationale en Gestion des Ressources Humaines.",
+        "https://isb.tn/ressources-humaines/",
+    ),
+    (
+        "ISB-LIC-ECO",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Licence Nationale en Sciences Économiques (Business Economics).",
+        "https://isb.tn/business-economics-2/",
+    ),
+    (
+        "ISB-LIC-TRANSPORT",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Licence Nationale en Économie du Transport et de la Logistique.",
+        "https://isb.tn/transport-et-logistique/",
+    ),
+    (
+        "ISB-LIC-DROIT-AFF",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Licence Nationale en Droit des Affaires.",
+        "https://isb.tn/droit-des-affaires-2/",
+    ),
+    (
+        "ISB-LIC-DROIT-PRIV",
+        "bac",
+        "Baccalauréat",
+        None,
+        "Licence Nationale en Droit Privé.",
+        "https://isb.tn/droit-prive-2/",
+    ),
+    (
+        "ISB-MASTER-MGMT",
+        "licence",
+        "Licence en Sciences de Gestion / Économie",
+        12.50,
+        "Prérequis officiel : Licence (MBA en anglais).",
+        "https://isb.tn/program-mba/",
+    ),
+    (
+        "ISB-MASTER-MGMT",
+        "passerelle",
+        "Diplôme Bac+3 équivalent avec entretien",
+        12.00,
+        "Admission sur dossier et entretien commission pédagogique ISB.",
+        "https://isb.tn/program-mba/",
+    ),
+    (
+        "ISB-MASTER-MMD-FR",
+        "licence",
+        "Licence ou diplôme équivalent (120 crédits)",
+        None,
+        "Prérequis officiel : Licence (enseignement en français).",
+        "https://isb.tn/mmd/",
+    ),
+    (
+        "ISB-MASTER-MMD-EN",
+        "licence",
+        "Licence ou maîtrise en gestion / ingénierie ou diplôme équivalent",
+        None,
+        "Maîtrise du français et de l'anglais requise + dossier et entretien.",
+        "https://isb.tn/mmd-en/",
+    ),
+    (
+        "ISB-MASTER-MPC",
+        "licence",
+        "Licence en Comptabilité / Gestion ou équivalent",
+        None,
+        "Prérequis officiel : Licence (enseignement en français).",
+        "https://isb.tn/program-mpc/",
+    ),
+    (
+        "ISB-MASTER-MINF",
+        "licence",
+        "Licence ou maîtrise en gestion, finance ou comptabilité ou équivalent",
+        None,
+        "Examen de dossier par la commission suivi d'un entretien de sélection.",
+        "https://isb.tn/program-minf/",
+    ),
+    (
+        "ISB-MASTER-MSF",
+        "licence",
+        "Licence en Finance, Gestion, Économie ou équivalent",
+        None,
+        "Prérequis officiel : Licence (enseignement en anglais).",
+        "https://isb.tn/program-msf/",
+    ),
+    (
+        "ISB-MASTER-MBL",
+        "licence",
+        "Licence en Droit, Gestion ou diplôme équivalent (120 crédits)",
+        None,
+        "Prérequis officiel : Licence (co-construit en anglais).",
+        "https://isb.tn/master-in-business-law-english/",
+    ),
+    (
+        "ISB-MASTER-MKT-SANTE",
+        "licence",
+        "Licence ou diplôme équivalent",
+        None,
+        "Admission sur examen de dossier par la commission pédagogique ISB.",
+        "https://isb.tn/comptabilite-2/",
+    ),
+    (
+        "ISB-MASTER-MKT-DIST",
+        "licence",
+        "Licence ou diplôme équivalent",
+        None,
+        "Admission sur examen de dossier par la commission pédagogique ISB.",
+        "https://isb.tn/marketing-distribution-et-relation-client/",
+    ),
+    (
+        "ISB-MASTER-AGRO",
+        "licence",
+        "Licence ou diplôme équivalent",
+        None,
+        "Mastère professionnel co-construit (dossier + entretien ISB).",
+        "https://isb.tn/management-et-marketing-des-produits-agroalimentaires/",
+    ),
+    (
+        "ISB-MASTER-AUDIT",
+        "licence",
+        "Licence en Gestion, Comptabilité, Finance ou équivalent",
+        None,
+        "Admission sur examen de dossier par la commission pédagogique ISB.",
+        "https://isb.tn/audit-interne/",
+    ),
+    (
+        "ISB-MASTER-FIN-ISL",
+        "licence",
+        "Licence en Finance, Gestion, Économie ou équivalent",
+        None,
+        "Admission sur examen de dossier par la commission pédagogique ISB.",
+        "https://isb.tn/finance-islamique/",
+    ),
+    # ISA Architecture & Design
+    (
+        "ISA-ARCHI-1",
+        "bac",
+        "Baccalauréat Sciences, Maths ou Technique",
+        11.50,
+        "Procédure ISA : 1) Préinscription, 2) Entretien département, 3) Dossier complet.",
+        "https://isa.tn/admission-architecture-en-tunisie/",
+    ),
+    (
+        "ISA-ARCHI-2",
+        "passerelle",
+        "Diplôme 1er Cycle Architecture (Bac+3)",
+        12.00,
+        "Cursus total Architecture : 2 ans 1er cycle + 4 ans 2ème cycle (DNA).",
+        "https://isa.tn/formation-en-architecture-en-tunisie-cursus-diplome-isa-sfax/",
+    ),
+    (
+        "ISA-LIC-DESIGN",
+        "bac",
+        "Baccalauréat toutes filières + entretien artistique",
+        10.00,
+        "",
+        "TODO(corpus): ISA_catalogue_design_2026.pdf",
+    ),
+)
+
+
 async def seed_program_fees(
     session: AsyncSession, program_ids: dict[str, str]
 ) -> None:
-    """Insère les grilles tarifaires annuelles par programme — idempotent."""
-    log.info("── Seeding core.program_fee …")
+    """Insère les grilles tarifaires officielles vérifiées — supprime tout placeholder démo."""
+    log.info("── Seeding core.program_fee (tarifs officiels vérifiés uniquement) …")
 
-    fees_by_degree = {
-        "cycle_ingenieur": 7500.00,
-        "prepa": 5500.00,
-        "licence": 4800.00,
-        "master": 8200.00,
-    }
+    # Purge any legacy invented/demo placeholder fee rows
+    await session.execute(
+        text(
+            "DELETE FROM core.program_fee "
+            "WHERE source_document = 'TODO(corpus): demo_seed_placeholder'"
+        )
+    )
 
     count = 0
-    for prog in PROGRAMS:
-        prog_id = program_ids.get(prog["code"])
+    for fee in OFFICIAL_PROGRAM_FEES:
+        prog_id = program_ids.get(str(fee["program_code"]))
         if not prog_id:
             continue
-
-        amount = fees_by_degree.get(prog["degree_level"], 5000.00)
-        # ISA Architecture a une grille spécialisée
-        if "ARCHI" in prog["code"]:
-            amount = 8900.00 if prog["degree_level"] == "master" else 6800.00
 
         await session.execute(
             text(
@@ -544,18 +1289,16 @@ async def seed_program_fees(
             ),
             {
                 "program_id": prog_id,
-                "tuition_amount": amount,
-                "payment_schedule": (
-                    "Paiement en 3 tranches (Septembre 40%, Janvier 30%, Avril 30%)"
-                ),
+                "tuition_amount": fee["tuition_amount"],
+                "payment_schedule": fee["payment_schedule"],
                 "effective_from": date(2026, 9, 1),
-                "source_document": "TODO(corpus): demo_seed_placeholder",
+                "source_document": fee["source_document"],
             },
         )
         count += 1
 
     await session.commit()
-    log.info("   ✓ core.program_fee : %d grilles tarifaires configurées", count)
+    log.info("   ✓ core.program_fee : %d grilles tarifaires officielles configurées", count)
 
 
 async def seed_program_prerequisites(
@@ -564,40 +1307,7 @@ async def seed_program_prerequisites(
     """Insère les règles d'éligibilité Gatekeeper pour chaque filière — idempotent."""
     log.info("── Seeding core.program_prerequisite …")
 
-    prereqs = [
-        # IIT Génie Info (GLID, ARSI, DSIA)
-        ("IIT-ING-GLID", "bac", "Baccalauréat Mathématiques / Sciences / Info", 12.00),
-        ("IIT-ING-GLID", "prepa", "Concours National aux Écoles d'Ingénieurs", 10.00),
-        ("IIT-ING-GLID", "passerelle", "Licence Informatique ou équivalent (Bac+3)", 12.00),
-        ("IIT-ING-ARSI", "bac", "Baccalauréat Mathématiques / Sciences / Technique", 11.50),
-        ("IIT-ING-ARSI", "prepa", "Prépa Intégrée ou Concours National", 10.00),
-        ("IIT-ING-DSIA", "bac", "Baccalauréat Mathématiques ou Sciences", 12.50),
-        ("IIT-ING-DSIA", "prepa", "Concours National aux Écoles d'Ingénieurs", 10.00),
-        ("IIT-ING-DSIA", "passerelle", "Licence Data / Info / Mathématiques appliquées", 12.50),
-        # IIT Autres Génies (Mécanique, Industriel, Énergétique, Civil)
-        ("IIT-ING-MECA", "bac", "Baccalauréat Technique, Maths ou Sciences", 11.50),
-        ("IIT-ING-MECA", "prepa", "Prépa MP / PC / PT ou Concours National", 10.00),
-        ("IIT-ING-INDUS", "bac", "Baccalauréat Scientifique ou Technique", 11.50),
-        ("IIT-ING-INDUS", "prepa", "Prépa Scientifique ou Concours National", 10.00),
-        ("IIT-ING-ENER", "bac", "Baccalauréat Sciences, Maths ou Technique", 11.50),
-        ("IIT-ING-CIVIL", "bac", "Baccalauréat Sciences, Maths ou Technique", 12.00),
-        ("IIT-ING-CIVIL", "prepa", "Prépa MP / PC / PT ou Concours National", 10.00),
-        # IIT Prépa & Licence
-        ("IIT-PREPA", "bac", "Baccalauréat Sciences, Maths ou Technique", 12.50),
-        ("IIT-LIC-INFO", "bac", "Baccalauréat toutes filières scientifiques", 10.00),
-        # ISB Business & Management
-        ("ISB-LIC-BUSINESS", "bac", "Baccalauréat Économie / Gestion ou Général", 11.00),
-        ("ISB-LIC-FINANCE", "bac", "Baccalauréat Économie / Gestion ou Maths", 11.50),
-        ("ISB-LIC-MARKETING", "bac", "Baccalauréat toutes filières", 10.00),
-        ("ISB-MASTER-MGMT", "licence", "Licence en Sciences de Gestion / Économie", 12.50),
-        ("ISB-MASTER-MGMT", "passerelle", "Diplôme Bac+3 équivalent avec entretien", 12.00),
-        # ISA Architecture
-        ("ISA-ARCHI-1", "bac", "Baccalauréat Sciences, Maths ou Technique", 11.50),
-        ("ISA-ARCHI-2", "passerelle", "Diplôme 1er Cycle Architecture (Bac+3)", 12.00),
-        ("ISA-LIC-DESIGN", "bac", "Baccalauréat toutes filières + entretien artistique", 10.00),
-    ]
-
-    for prog_code, track, diploma, min_avg in prereqs:
+    for prog_code, track, diploma, min_avg, notes, prereq_source in PROGRAM_PREREQUISITES:
         prog_id = program_ids.get(prog_code)
         if not prog_id:
             continue
@@ -617,11 +1327,6 @@ async def seed_program_prerequisites(
                 "required_diploma": diploma,
             },
         )
-        prereq_source = (
-            "https://iit.tn/test/procedure-et-frais-dinscription/"
-            if prog_code.startswith("IIT-")
-            else "TODO(corpus): grille_admission_NAU_2026.pdf"
-        )
         if not existing.fetchone():
             await session.execute(
                 text(
@@ -631,7 +1336,7 @@ async def seed_program_prerequisites(
                          notes, source_document)
                     VALUES
                         (:program_id, :entry_track, :required_diploma, :min_average,
-                         '', :source_document)
+                         :notes, :source_document)
                     """
                 ),
                 {
@@ -639,6 +1344,7 @@ async def seed_program_prerequisites(
                     "entry_track": track,
                     "required_diploma": diploma,
                     "min_average": min_avg,
+                    "notes": notes,
                     "source_document": prereq_source,
                 },
             )
@@ -647,7 +1353,8 @@ async def seed_program_prerequisites(
                 text(
                     """
                     UPDATE core.program_prerequisite
-                    SET source_document = :source_document
+                    SET source_document = :source_document,
+                        notes = :notes
                     WHERE program_id = :program_id
                       AND entry_track = :entry_track
                       AND required_diploma = :required_diploma
@@ -657,12 +1364,16 @@ async def seed_program_prerequisites(
                     "program_id": prog_id,
                     "entry_track": track,
                     "required_diploma": diploma,
+                    "notes": notes,
                     "source_document": prereq_source,
                 },
             )
 
     await session.commit()
-    log.info("   ✓ core.program_prerequisite : %d prérequis vérifiés", len(prereqs))
+    log.info(
+        "   ✓ core.program_prerequisite : %d prérequis vérifiés",
+        len(PROGRAM_PREREQUISITES),
+    )
 
 
 async def seed_admission_campaigns(session: AsyncSession) -> None:
@@ -685,7 +1396,7 @@ async def seed_admission_campaigns(session: AsyncSession) -> None:
             "phase_name": "Campagne Principale Admissions ISB 2026-2027",
             "opens_at": now - timedelta(days=10),
             "closes_at": now + timedelta(days=120),
-            "source_document": "TODO(corpus): calendrier_admission_ISB_2026.pdf",
+            "source_document": "https://isb.tn/pre-inscription/",
         },
         {
             "school_code": "isa",
@@ -693,7 +1404,7 @@ async def seed_admission_campaigns(session: AsyncSession) -> None:
             "phase_name": "Campagne Principale Admissions ISA 2026-2027",
             "opens_at": now - timedelta(days=10),
             "closes_at": now + timedelta(days=120),
-            "source_document": "TODO(corpus): calendrier_admission_ISA_2026.pdf",
+            "source_document": "https://isa.tn/pre-inscription/",
         },
     ]
 
@@ -726,6 +1437,24 @@ async def seed_admission_campaigns(session: AsyncSession) -> None:
                     """
                 ),
                 c,
+            )
+        else:
+            await session.execute(
+                text(
+                    """
+                    UPDATE core.admission_campaign
+                    SET source_document = :source_document
+                    WHERE school_code = :school_code
+                      AND academic_year = :academic_year
+                      AND phase_name = :phase_name
+                    """
+                ),
+                {
+                    "school_code": c["school_code"],
+                    "academic_year": c["academic_year"],
+                    "phase_name": c["phase_name"],
+                    "source_document": c["source_document"],
+                },
             )
 
     await session.commit()
