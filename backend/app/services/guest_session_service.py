@@ -710,11 +710,22 @@ async def merge_guest_session_to_candidate(
 
     state_data = guest_state or {}
     declared_facts = state_data.get("declared_facts")
+    merged_facts = dict(profile.facts or {})
+    facts_changed = False
     if isinstance(declared_facts, dict) and declared_facts:
-        merged_facts = dict(profile.facts or {})
         merged_facts.update(declared_facts)
+        facts_changed = True
+
+    for top_key in ("shortlist", "preferred_tracks", "bac_section", "diploma_type"):
+        top_val = state_data.get(top_key)
+        if top_val is not None and top_key not in merged_facts:
+            merged_facts[top_key] = top_val
+            facts_changed = True
+
+    if facts_changed:
         profile.facts = merged_facts
 
+    if isinstance(declared_facts, dict) and declared_facts:
         if "current_education_level" in declared_facts and not profile.current_education_level:
             profile.current_education_level = str(declared_facts["current_education_level"])
         if "current_specialty" in declared_facts and not profile.current_specialty:
@@ -724,6 +735,10 @@ async def merge_guest_session_to_candidate(
                 profile.declared_overall_avg = Decimal(str(declared_facts["declared_overall_avg"]))
             except Exception:
                 pass
+
+    rolling_summary = state_data.get("rolling_summary")
+    if isinstance(rolling_summary, str) and rolling_summary.strip() and not profile.summary:
+        profile.summary = rolling_summary.strip()
 
     lang = state_data.get("preferred_language") or (
         guest_rec.preferred_language if guest_rec else None

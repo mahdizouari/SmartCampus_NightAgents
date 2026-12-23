@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import {
   X,
@@ -13,6 +13,7 @@ import {
   CalendarCheck2,
   ShieldCheck,
   ArrowLeft,
+  Lock,
 } from 'lucide-react';
 import { formatErrorMessage } from '@/lib/api-error';
 import { authService } from '@/services/auth-service';
@@ -20,15 +21,61 @@ import { useLanguage } from '@/lib/i18n';
 import { VisionMascot } from '@/components/chat/VisionMascot';
 import { UserSession } from '@/types';
 
+export type AuthTriggerReason =
+  | 'AUTH_REQUIRED'
+  | 'UPLOAD_RELEVE'
+  | 'CONFIRM_SHORTLIST'
+  | 'PREINSCRIPTION'
+  | 'BOOK_SLOT'
+  | null;
+
+interface GoogleCredentialResponse {
+  credential?: string;
+}
+
+interface GoogleAccountsIdApi {
+  initialize: (config: {
+    client_id: string;
+    callback: (response: GoogleCredentialResponse) => void;
+  }) => void;
+  renderButton: (
+    parent: HTMLElement,
+    options: {
+      theme?: 'outline' | 'filled_blue' | 'filled_black';
+      size?: 'large' | 'medium' | 'small';
+      shape?: 'pill' | 'rectangular';
+      text?: 'signin_with' | 'signup_with' | 'continue_with';
+      width?: number;
+    },
+  ) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: GoogleAccountsIdApi;
+      };
+    };
+  }
+}
+
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (session: UserSession) => void;
+  triggerReason?: AuthTriggerReason;
 }
 
 const OTP_LENGTH = 6;
+const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim() || '';
 
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({
+  isOpen,
+  onClose,
+  onSuccess,
+  triggerReason = null,
+}) => {
   const { t, dir } = useLanguage();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -39,8 +86,104 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const consentRef = useRef<boolean>(acceptConsent);
+
+  useEffect(() => {
+    consentRef.current = acceptConsent;
+  }, [acceptConsent]);
+
+  useEffect(() => {
+    if (!isOpen || step !== 'EMAIL' || !GOOGLE_CLIENT_ID) return;
+    let cancelled = false;
+
+    const initGoogleButton = () => {
+      if (cancelled || !googleBtnRef.current) return;
+      const gsi = window.google?.accounts?.id;
+      if (!gsi) return;
+      googleBtnRef.current.innerHTML = '';
+      gsi.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: async (response: GoogleCredentialResponse) => {
+          if (!response.credential) {
+            setErrorMsg(t.authGoogleError);
+            return;
+          }
+          if (!consentRef.current) {
+            setErrorMsg(t.acceptConsentErr);
+            return;
+          }
+          setLoading(true);
+          setErrorMsg(null);
+          try {
+            const session = await authService.loginWithGoogle(response.credential, {
+              acceptConsent: consentRef.current,
+            });
+            setStep('EMAIL');
+            setOtpDigits(Array(OTP_LENGTH).fill(''));
+            setFeedback(null);
+            onSuccess(session);
+            onClose();
+          } catch (err: unknown) {
+            setErrorMsg(formatErrorMessage(err) || t.authGoogleError);
+          } finally {
+            setLoading(false);
+          }
+        },
+      });
+      gsi.renderButton(googleBtnRef.current, {
+        theme: 'outline',
+        size: 'large',
+        shape: 'pill',
+        text: 'continue_with',
+        width: 320,
+      });
+    };
+
+    if (window.google?.accounts?.id) {
+      initGoogleButton();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]',
+    );
+    if (existingScript) {
+      existingScript.addEventListener('load', initGoogleButton);
+      return () => {
+        cancelled = true;
+        existingScript.removeEventListener('load', initGoogleButton);
+      };
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = initGoogleButton;
+    document.head.appendChild(script);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, step, onClose, onSuccess, t.acceptConsentErr, t.authGoogleError]);
 
   if (!isOpen) return null;
+
+  const reasonMessage =
+    triggerReason === 'UPLOAD_RELEVE'
+      ? t.authReasonUpload
+      : triggerReason === 'CONFIRM_SHORTLIST'
+        ? t.authReasonShortlist
+        : triggerReason === 'PREINSCRIPTION'
+          ? t.authReasonPreinscription
+          : triggerReason === 'BOOK_SLOT'
+            ? t.authReasonRdv
+            : triggerReason === 'AUTH_REQUIRED'
+              ? t.authReasonAuthRequired
+              : t.authInfoBanner;
 
   const code = otpDigits.join('');
 
@@ -279,7 +422,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
           </div>
 
           {/* Form Body */}
-          <div className="p-6 flex-1">
+          <div className="p-6 flex-1 space-y-4">
+            {/* Contextual Give-or-Keep preservation banner */}
+            <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#EFF6FF]/90 border border-[#1B4D9B]/20 text-[11px] text-[#163F82] leading-relaxed">
+              <Lock className="w-3.5 h-3.5 text-[#1B4D9B] flex-shrink-0 mt-0.5" />
+              <span>{reasonMessage}</span>
+            </div>
+
             {step === 'EMAIL' ? (
               <form onSubmit={handleRequestOtp} className="space-y-4">
                 <div>
@@ -343,6 +492,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
                   <span>{loading ? t.sendingOtp : t.sendOtpBtn}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
+
+                {/* Google OAuth 2.0 Section */}
+                <div className="pt-1 space-y-2.5">
+                  <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                    <span className="h-px flex-1 bg-slate-200" />
+                    <span className="uppercase tracking-wider font-semibold">
+                      {t.authOrDivider}
+                    </span>
+                    <span className="h-px flex-1 bg-slate-200" />
+                  </div>
+
+                  {GOOGLE_CLIENT_ID ? (
+                    <div className="flex justify-center" ref={googleBtnRef} />
+                  ) : (
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        disabled
+                        title={t.authGoogleConfigHint}
+                        className="w-full py-2.5 px-4 rounded-full border border-slate-200 bg-slate-50 text-slate-400 text-xs font-semibold flex items-center justify-center gap-2 cursor-not-allowed"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>{t.authGoogleBtn}</span>
+                      </button>
+                      <p className="text-[10px] text-slate-400 text-center">
+                        {t.authGoogleConfigHint}
+                      </p>
+                    </div>
+                  )}
+                </div>
               </form>
             ) : (
               <form onSubmit={handleVerifyOtp} className="space-y-5">
