@@ -100,6 +100,16 @@ export interface UiDictionary {
   micStartError: string;
   journeyBtnLabel: string;
   journeyBtnTooltip: string;
+  authOrDivider: string;
+  authGoogleBtn: string;
+  authGoogleConfigHint: string;
+  authGoogleError: string;
+  authReasonAuthRequired: string;
+  authReasonUpload: string;
+  authReasonShortlist: string;
+  authReasonPreinscription: string;
+  authReasonRdv: string;
+  authMergeSuccessBanner: (turnsMerged: number) => string;
 }
 
 const DICTIONARIES: Record<UiLang, UiDictionary> = {
@@ -227,6 +237,25 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
     micStartError: 'Impossible de démarrer l’enregistrement audio.',
     journeyBtnLabel: 'Parcours',
     journeyBtnTooltip: 'Relevé VLM, QCM & Rendez-vous',
+    authOrDivider: 'ou',
+    authGoogleBtn: 'Continuer avec Google',
+    authGoogleConfigHint:
+      'Google OAuth est prêt (ajoutez NEXT_PUBLIC_GOOGLE_CLIENT_ID pour l’activer en production).',
+    authGoogleError: 'Échec de la connexion Google OAuth. Veuillez réessayer.',
+    authReasonAuthRequired:
+      'Connexion requise pour poursuivre cette action protégée (votre historique reste conservé).',
+    authReasonUpload:
+      'Connectez-vous pour déposer et analyser votre relevé de notes officiel (VLM).',
+    authReasonShortlist:
+      'Connectez-vous pour sauvegarder votre shortlist personnalisée et lancer la suite.',
+    authReasonPreinscription:
+      'Connectez-vous pour pré-remplir et soumettre votre dossier de préinscription.',
+    authReasonRdv:
+      'Connectez-vous pour réserver et suivre votre créneau d’entretien.',
+    authMergeSuccessBanner: (turnsMerged) =>
+      turnsMerged > 0
+        ? `Session invité fusionnée : ${turnsMerged} message(s), faits et shortlist conservés dans votre compte.`
+        : 'Votre compte est connecté et votre conversation reste entièrement conservée.',
   },
   en: {
     brandSubtitle: 'IIT · ISB · ISA — NAU Sfax',
@@ -352,6 +381,25 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
     micStartError: 'Unable to start audio recording.',
     journeyBtnLabel: 'Journey',
     journeyBtnTooltip: 'Transcript VLM, Quiz & Interview Booking',
+    authOrDivider: 'or',
+    authGoogleBtn: 'Continue with Google',
+    authGoogleConfigHint:
+      'Google OAuth is ready (set NEXT_PUBLIC_GOOGLE_CLIENT_ID to enable it in production).',
+    authGoogleError: 'Google OAuth sign-in failed. Please try again.',
+    authReasonAuthRequired:
+      'Sign-in required to continue this protected action (your conversation is kept).',
+    authReasonUpload:
+      'Sign in to upload and extract your official academic transcript (VLM).',
+    authReasonShortlist:
+      'Sign in to save your personalized shortlist and continue your journey.',
+    authReasonPreinscription:
+      'Sign in to prefill and submit your pre-inscription application.',
+    authReasonRdv:
+      'Sign in to book and manage your admissions interview slot.',
+    authMergeSuccessBanner: (turnsMerged) =>
+      turnsMerged > 0
+        ? `Guest session merged: ${turnsMerged} message(s), declared facts and shortlist saved to your account.`
+        : 'You are signed in and your current conversation has been preserved.',
   },
   ar: {
     brandSubtitle: 'IIT · ISB · ISA — الجامعة الأمريكية الخاصة بصفاقس',
@@ -477,6 +525,25 @@ const DICTIONARIES: Record<UiLang, UiDictionary> = {
     micStartError: 'تعذّر بدء التسجيل الصوتي.',
     journeyBtnLabel: 'المسار',
     journeyBtnTooltip: 'كشف الأعداد، الاختبار التوجيهي والمقابلة',
+    authOrDivider: 'أو',
+    authGoogleBtn: 'المتابعة عبر Google',
+    authGoogleConfigHint:
+      'تسجيل الدخول عبر Google جاهز (أضف NEXT_PUBLIC_GOOGLE_CLIENT_ID لتفعيله).',
+    authGoogleError: 'تعذّر تسجيل الدخول عبر Google. يرجى المحاولة مرة أخرى.',
+    authReasonAuthRequired:
+      'تسجيل الدخول مطلوب لمواصلة هذا الإجراء المحمي (يتم حفظ محادثتك بالكامل).',
+    authReasonUpload:
+      'سجّل الدخول لتحميل كشف الأعداد الرسمي واستخراجه تلقائياً (VLM).',
+    authReasonShortlist:
+      'سجّل الدخول لحفظ قائمة التخصصات المقترحة ومواصلة إجراءاتك.',
+    authReasonPreinscription:
+      'سجّل الدخول لتعبئة وإرسال طلب التسجيل الأولي.',
+    authReasonRdv:
+      'سجّل الدخول لحجز ومتابعة موعد المقابلة.',
+    authMergeSuccessBanner: (turnsMerged) =>
+      turnsMerged > 0
+        ? `تم دمج جلسة الزائر بنجاح: تم حفظ ${turnsMerged} رسالة وقائمة التخصصات والمعطيات في حسابك.`
+        : 'تم تسجيل الدخول بنجاح مع الاحتفاظ الكامل بمحادثتك الحالية.',
   },
 };
 

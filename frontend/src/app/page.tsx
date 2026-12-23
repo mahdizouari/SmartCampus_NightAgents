@@ -1,10 +1,11 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Award, Pause, Play, X } from 'lucide-react';
+import { Award, CheckCircle2, Pause, Play, X } from 'lucide-react';
 import { Header } from '@/components/common/Header';
 import { ChatContainer } from '@/components/chat/ChatContainer';
-import { AuthModal } from '@/components/auth/AuthModal';
+import { StudentJourneyTab } from '@/components/chat/StudentJourneyDrawer';
+import { AuthModal, AuthTriggerReason } from '@/components/auth/AuthModal';
 import { authService } from '@/services/auth-service';
 import { chatService } from '@/services/chat-service';
 import { useLanguage } from '@/lib/i18n';
@@ -22,6 +23,9 @@ export default function CandidatePage() {
   const { t } = useLanguage();
   const [session, setSession] = useState<UserSession>(SSR_VISITOR_SESSION);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [authTriggerReason, setAuthTriggerReason] = useState<AuthTriggerReason>(null);
+  const [mergeBanner, setMergeBanner] = useState<string | null>(null);
+  const [resumeJourneyTab, setResumeJourneyTab] = useState<StudentJourneyTab | null>(null);
   const [, setStatus] = useState<CandidateStatus>('ANONYMOUS');
   const [selectedTrack, setSelectedTrack] = useState<TrackRecommendation | null>(null);
   const [chatResetKey, setChatResetKey] = useState(0);
@@ -56,9 +60,27 @@ export default function CandidatePage() {
     }
   };
 
+  const openAuthModal = (reason: AuthTriggerReason = null) => {
+    setAuthTriggerReason(reason);
+    setIsAuthOpen(true);
+  };
+
   const handleAuthSuccess = (newSession: UserSession) => {
+    const previousReason = authTriggerReason;
     setSession(newSession);
     setStatus(newSession.status || 'AUTHENTICATED');
+    setAuthTriggerReason(null);
+    if (newSession.sessionMerged) {
+      setMergeBanner(t.authMergeSuccessBanner(newSession.turnsMerged || 0));
+    }
+    if (previousReason === 'BOOK_SLOT') {
+      setResumeJourneyTab('rdv');
+    } else if (
+      previousReason === 'CONFIRM_SHORTLIST' ||
+      previousReason === 'PREINSCRIPTION'
+    ) {
+      setResumeJourneyTab('prefill');
+    }
   };
 
   const handleLogout = () => {
@@ -67,12 +89,17 @@ export default function CandidatePage() {
     setSession(visitorSession);
     setStatus('ANONYMOUS');
     setSelectedTrack(null);
+    setMergeBanner(null);
+    setResumeJourneyTab(null);
+    setAuthTriggerReason(null);
     setChatResetKey((prev) => prev + 1);
   };
 
   const handleNewChat = () => {
     chatService.startNewConversation();
     setSelectedTrack(null);
+    setMergeBanner(null);
+    setResumeJourneyTab(null);
     setChatResetKey((prev) => prev + 1);
   };
 
@@ -80,7 +107,7 @@ export default function CandidatePage() {
     setSelectedTrack(track);
     if (session.isAnonymous) {
       setStatus('ORIENTED');
-      setIsAuthOpen(true);
+      openAuthModal('CONFIRM_SHORTLIST');
     } else {
       setStatus('AUTHENTICATED');
     }
@@ -108,9 +135,28 @@ export default function CandidatePage() {
       <div className="relative z-10 flex flex-col h-full min-h-0">
         <Header
           session={session}
-          onOpenAuth={() => setIsAuthOpen(true)}
+          onOpenAuth={() => openAuthModal(null)}
           onLogout={handleLogout}
         />
+
+        {mergeBanner && (
+          <div className="bg-emerald-50/95 backdrop-blur-md border-b border-emerald-200 text-emerald-900 text-xs px-4 py-1.5 flex-shrink-0">
+            <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
+                <span className="truncate font-medium">{mergeBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMergeBanner(null)}
+                className="p-1 text-emerald-700 hover:text-emerald-950 rounded-md hover:bg-emerald-100 transition-colors flex-shrink-0"
+                aria-label={t.cancel}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {selectedTrack && (
           <div className="bg-white/92 backdrop-blur-md border-b border-blue-200/80 text-[#163F82] text-xs px-4 py-1.5 flex-shrink-0">
@@ -138,10 +184,12 @@ export default function CandidatePage() {
           <ChatContainer
             key={chatResetKey}
             session={session}
-            onOpenAuth={() => setIsAuthOpen(true)}
+            onOpenAuth={openAuthModal}
             onTrackSelected={handleTrackSelected}
             onStatusChange={setStatus}
             onNewChat={handleNewChat}
+            resumeJourneyTab={resumeJourneyTab}
+            onResumeHandled={() => setResumeJourneyTab(null)}
           />
         </main>
       </div>
@@ -160,7 +208,11 @@ export default function CandidatePage() {
 
       <AuthModal
         isOpen={isAuthOpen}
-        onClose={() => setIsAuthOpen(false)}
+        triggerReason={authTriggerReason}
+        onClose={() => {
+          setIsAuthOpen(false);
+          setAuthTriggerReason(null);
+        }}
         onSuccess={handleAuthSuccess}
       />
     </div>

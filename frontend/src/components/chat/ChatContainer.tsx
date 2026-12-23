@@ -24,15 +24,18 @@ import { voiceNoteService } from '@/services/voice-note-service';
 import { useLanguage } from '@/lib/i18n';
 import { ChatMessageItem } from './ChatMessageItem';
 import { StudentJourneyDrawer, StudentJourneyTab } from './StudentJourneyDrawer';
+import { AuthTriggerReason } from '@/components/auth/AuthModal';
 import { VoiceNoteReviewCard } from './VoiceNoteReviewCard';
 import { VisionMascot, VisionMascotState } from './VisionMascot';
 
 interface ChatContainerProps {
   session: UserSession;
-  onOpenAuth: () => void;
+  onOpenAuth: (reason?: AuthTriggerReason) => void;
   onTrackSelected?: (track: TrackRecommendation) => void;
   onStatusChange?: (status: CandidateStatus) => void;
   onNewChat?: () => void;
+  resumeJourneyTab?: StudentJourneyTab | null;
+  onResumeHandled?: () => void;
 }
 
 interface ReviewState {
@@ -53,6 +56,8 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
   onTrackSelected,
   onStatusChange,
   onNewChat,
+  resumeJourneyTab = null,
+  onResumeHandled,
 }) => {
   const { t } = useLanguage();
   const [messages, setMessages] = useState<ChatMessage[]>(() => chatService.getLocalHistory());
@@ -205,6 +210,9 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
       if (botReply.candidateStatus) {
         onStatusChange?.(botReply.candidateStatus);
       }
+      if (session.isAnonymous && botReply.actionPrompt === 'AUTH_REQUIRED') {
+        onOpenAuth('AUTH_REQUIRED');
+      }
     } catch (err: unknown) {
       setMicError(err instanceof Error ? err.message : t.sendError);
     } finally {
@@ -214,9 +222,18 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!resumeJourneyTab || session.isAnonymous) return;
+    const rafId = window.requestAnimationFrame(() => {
+      setJourneyTab(resumeJourneyTab);
+      onResumeHandled?.();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [resumeJourneyTab, session.isAnonymous, onResumeHandled]);
+
   const triggerTranscriptUploadPicker = () => {
     if (session.isAnonymous) {
-      onOpenAuth();
+      onOpenAuth('UPLOAD_RELEVE');
       return;
     }
     fileInputRef.current?.click();
@@ -228,7 +245,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     if (!file) return;
 
     if (session.isAnonymous) {
-      onOpenAuth();
+      onOpenAuth('UPLOAD_RELEVE');
       return;
     }
 
@@ -424,7 +441,7 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
     }
     if (action === 'AUTH_REQUIRED' || action === 'CONFIRM_SHORTLIST' || action === 'BOOK_SLOT') {
       if (session.isAnonymous) {
-        onOpenAuth();
+        onOpenAuth(action);
       } else if (action === 'BOOK_SLOT') {
         setJourneyTab('rdv');
       } else {
@@ -725,8 +742,10 @@ export const ChatContainer: React.FC<ChatContainerProps> = ({
         initialTab={journeyTab || 'prefill'}
         isAnonymous={session.isAnonymous}
         onRequireAuth={() => {
+          const reason: AuthTriggerReason =
+            journeyTab === 'rdv' ? 'BOOK_SLOT' : 'PREINSCRIPTION';
           setJourneyTab(null);
-          onOpenAuth();
+          onOpenAuth(reason);
         }}
         onClose={() => setJourneyTab(null)}
       />

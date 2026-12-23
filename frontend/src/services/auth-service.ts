@@ -365,6 +365,101 @@ class AuthService {
     }
   }
 
+  /**
+   * Authenticates via Google OAuth 2.0 ID token (`POST /api/v1/auth/oauth/google`),
+   * automatically merges the active Visitor session (turns + declared facts + shortlist),
+   * and records explicit INPDP Law 2004-63 consent (`POST /api/v1/auth/consent`).
+   */
+  public async loginWithGoogle(
+    idToken: string,
+    options?: { acceptConsent?: boolean },
+  ): Promise<UserSession> {
+    const anonymousSid =
+      apiClient.getStoredGuestSessionId() ||
+      (isValidUuid(this.currentSession.sessionId) ? this.currentSession.sessionId : null);
+    const acceptConsent = options?.acceptConsent !== false;
+
+    const response = await apiClient.post<AuthVerifyBackendResponse>(
+      '/auth/oauth/google',
+      {
+        id_token: idToken,
+        anonymous_session_id: anonymousSid || undefined,
+        consent_merge: true,
+      },
+      {
+        skipAuth: true,
+        sessionId: anonymousSid || undefined,
+      },
+    );
+
+    const accessToken = response.access_token || response.token;
+    const mappedRole = normalizeRoleToActorStage(
+      response.actor_stage || response.user.actor_stage || response.user.role,
+      false,
+    );
+    let sessionMerged = Boolean(response.session_merged);
+    let turnsMerged = response.turns_merged ?? 0;
+
+    if (!sessionMerged && mappedRole === 'CANDIDATE' && anonymousSid) {
+      try {
+        const mergeRes = await apiClient.post<{
+          turns_merged: number;
+          current_status: CandidateStatus;
+        }>(
+          '/auth/merge-session',
+          { anonymous_session_id: anonymousSid, consent_explicit: true },
+          { token: accessToken, sessionId: anonymousSid },
+        );
+        sessionMerged = true;
+        turnsMerged = mergeRes.turns_merged;
+      } catch {
+        // Guest session had no Redis turns yet or was already merged during oauth/google
+      }
+    }
+
+    let consentRecorded = false;
+    if (acceptConsent && mappedRole === 'CANDIDATE') {
+      try {
+        await apiClient.post(
+          '/auth/consent',
+          {
+            terms_accepted: true,
+            privacy_policy_accepted: true,
+            transcript_processing_accepted: true,
+            policy_version: '2026.1',
+          },
+          { token: accessToken },
+        );
+        consentRecorded = true;
+      } catch {
+        consentRecorded = false;
+      }
+    }
+
+    apiClient.setStoredGuestSessionId(null);
+
+    const verifiedSession: UserSession = {
+      id: response.user.id,
+      candidateId: response.user.candidate_id || undefined,
+      email: response.user.email,
+      fullName:
+        response.user.fullName ||
+        response.user.full_name ||
+        response.user.email.split('@')[0],
+      role: mappedRole,
+      actorStage: mappedRole,
+      school: normalizeSchoolCode(response.user.school || response.user.school_scope),
+      status: response.user.status || 'AUTHENTICATED',
+      isAnonymous: false,
+      consentGranted: consentRecorded || acceptConsent,
+      sessionMerged,
+      turnsMerged,
+      token: accessToken,
+    };
+    this.persistSession(verifiedSession);
+    return verifiedSession;
+  }
+
   public async loginAsResponsableDemo(school: SchoolCode = 'IIT'): Promise<UserSession> {
     const email = `responsable.${school.toLowerCase()}@smartcampus.tn`;
 

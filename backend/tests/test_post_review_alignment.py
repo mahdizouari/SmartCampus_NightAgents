@@ -771,6 +771,7 @@ async def test_whisper_local_provider_calls_server_without_api_key(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(settings, "WHISPER_PROVIDER", "local")
+    monkeypatch.setattr(settings, "WHISPER_ENGINE", "auto")
     monkeypatch.setattr(settings, "WHISPER_BASE_URL", "http://local-whisper:8001/v1")
     monkeypatch.setattr(settings, "WHISPER_API_KEY", "")
     monkeypatch.setattr(settings, "STT_API_KEY", "")
